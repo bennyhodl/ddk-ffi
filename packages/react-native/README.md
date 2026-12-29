@@ -214,7 +214,7 @@ This will:
 3. Commit, tag as `v0.5.0` and push
 
 Publishing happens in CI — pushing the tag is what publishes. The iOS
-XCFramework is built on `macos-latest`, the Android JNI libraries on
+XCFramework is built on `macos-26`, the Android JNI libraries on
 `ubuntu-latest` with the NDK, and a final job assembles both and verifies the
 binaries are in the tarball before publishing. Nothing is published from a
 developer machine; `prepublishOnly` refuses a hand-run `npm publish` that would

@@ -91,7 +91,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - host: macos-latest
+          - host: macos-26
             target: aarch64-apple-darwin
             short: darwin-arm64
             lib: libddk_ffi.dylib
@@ -289,7 +289,7 @@ jobs:
   build-ddk-rn-ios:
     name: Build ddk-rn iOS XCFramework
     needs: [verify-version]
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

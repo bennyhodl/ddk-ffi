@@ -465,7 +465,7 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: macos-latest
+            runner: macos-26
             rust-target: aarch64-apple-darwin
             lib: libddk_ffi.dylib
           - target: linux-x64-gnu

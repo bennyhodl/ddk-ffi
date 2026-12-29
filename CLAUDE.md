@@ -307,7 +307,7 @@ Rules to preserve:
   invokes its binary.
 
 Publishing needs two hosts, so `.github/workflows/publish.yml` splits the work:
-`build-ddk-rn-ios` on `macos-latest` (only macOS has `xcodebuild -create-xcframework`),
+`build-ddk-rn-ios` on `macos-26` (only macOS has `xcodebuild -create-xcframework`),
 `build-ddk-rn-android` on `ubuntu-latest` (needs the NDK), then `publish-ddk-rn`
 assembles both artifacts and verifies the binaries are in the tarball before
 publishing.
@@ -605,7 +605,7 @@ together — bump them as a set, not individually:
 | Kotlin | `2.3.21` | same |
 | NDK | `28.2.13676358` | same, plus `ci.yml`, `publish.yml` and `scripts/turbo.mjs` |
 | Gradle wrapper | `9.4.1` | `examples/react-native/android/gradle/wrapper/` |
-| macOS runner | `macos-26` (RN needs Xcode 16.1+) | `ci.yml` |
+| macOS runner | `macos-26` (RN needs Xcode 16.1+) | `ci.yml`, `publish.yml` |
 | iOS deployment target | `15.1` | `examples/react-native/ios/*.xcodeproj` (pods get it from RN) |
 
 **The minimum supported React Native is 0.88**, declared as ddk-rn's
