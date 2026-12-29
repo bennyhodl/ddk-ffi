@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@bennyblader/ddk-rn": "workspace:*",
+    "bitcoinjs-lib": "^7.0.2",
     "react": "19.3.0",
     "react-native": "0.89.1"
   },
@@ -32,7 +33,7 @@
     "@types/jest": "^29.5.5",
     "@types/react": "^19.2.0",
     "react-native-builder-bob": "^0.40.13",
-    "typescript": "^5.2.2"
+    "typescript": "^5.9.3"
   },
   "engines": {
     "node": "^22.13.0 || ^24.3.0 || >= 26.0.0"

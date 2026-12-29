@@ -11,7 +11,8 @@
     "smoke": "vite build && node smoke.mjs"
   },
   "dependencies": {
-    "@bennyblader/ddk": "workspace:*"
+    "@bennyblader/ddk": "workspace:*",
+    "bitcoinjs-lib": "^7.0.2"
   },
   "devDependencies": {
     "vite": "^7.1.0"

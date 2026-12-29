@@ -79,9 +79,10 @@
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
+    "bitcoinjs-lib": "^7.0.2",
     "prettier": "^3.6.2",
     "tsx": "^4.20.4",
-    "typescript": "^5.8.3",
+    "typescript": "^5.9.3",
     "vitest": "^3.2.4"
   },
   "prettier": {
@@ -90,5 +91,8 @@
     "trailingComma": "all",
     "singleQuote": true,
     "arrowParens": "always"
+  },
+  "peerDependencies": {
+    "bitcoinjs-lib": "^6.1.7 || ^7.0.0"
   }
 }

@@ -1,1019 +1,459 @@
-//! External signing: for a contract key held by a signer that cannot answer
-//! inside the call, such as a custody vault that needs a person to approve.
+//! Signing by a signer outside this process: a custody vault that needs a
+//! person to approve, a hardware wallet, another device.
 //!
-//! Each step that signs with the contract key is a pair. `prepare_*` returns
-//! what this party must sign — PSBTs, because that is what such signers take
-//! and what shows the approver what they are signing. `complete_*`
-//! takes the signatures back, verifies every one against the messages, and
-//! produces the same result as the provider-based function. The prepared
-//! context preserves the messages and generated serial ids between calls.
+//! Each step that signs is a pair. The request says exactly what to sign, as
+//! PSBTs and adaptor points; the completion verifies what the signer returned
+//! and builds the message.
 //!
-//! The contract key signs the refund, one adaptor signature per CET and oracle
-//! combination, and — when the offer splices a previous contract — this
-//! party's half of that contract's 2-of-2. Wallet inputs are signed as in the
-//! key-based flow, through the funding PSBT.
+//! | Step | Request | Completion |
+//! |------|---------|------------|
+//! | accept an offer | [`accept_request`] | [`complete_accept`] |
+//! | sign the accept | [`sign_request`] | [`complete_sign`] |
+//! | finalize the funding | [`finalize_request`] | [`complete_finalize`] |
 //!
-//! Enum-outcome contracts only: a numeric-outcome contract's adaptor points
-//! come from its digit trie, which is not exposed yet
-//! ([`ContractError::Unsupported`]).
+//! Nothing has to be kept in memory between the two halves. Completion makes
+//! the request again from its arguments, so store those, and complete after a
+//! restart or on another device.
+//!
+//! Wallet inputs and splice halves both come back in the funding PSBT: a
+//! wallet input signed or finalized, a splice input with this party's partial
+//! signature on it.
 
-use crate::signer::{ContractKeyRequest, ContractSignerProvider, FundingWallet};
-use bitcoin::hashes::Hash;
-use bitcoin::psbt::Psbt;
-use bitcoin::secp256k1::rand::random;
-use bitcoin::sighash::EcdsaSighashType;
-use bitcoin::{Transaction, Witness};
-use ddk::contract as ddk_contract;
-use ddk::ddk_manager::contract::{execution_contract_infos, ContractDescriptor};
-use ddk_contract::{advanced, AcceptOfferParams as RustAcceptOfferParams, Party};
-use ddk_dlc::dlc_input::DlcInputInfo;
-use ddk_messages::oracle_msgs::tagged_attestation_msg;
-use ddk_messages::{
-    AcceptDlc, CetAdaptorSignatures, FundingSignature, FundingSignatures, OfferDlc, SignDlc,
+use crate::contract::{AcceptResult, ContractPartyParams, SignResult};
+use crate::error::ContractError;
+use crate::signer::ContractKeyRequest;
+use crate::wire::{
+    AcceptMessage, AdaptorSignature, OfferMessage, Psbt, PublicKey, SignMessage, Signature,
+    Transaction,
 };
-use ddk_trie::combination_iterator::CombinationIterator;
-use secp256k1_zkp::ecdsa::Signature;
-use secp256k1_zkp::{EcdsaAdaptorSignature, PublicKey, Secp256k1};
+use bitcoin::{Amount, ScriptBuf};
+use ddk::contract::{advanced, external as ddk_external};
+use ddk_messages::OfferDlc;
 
-use crate::contract::{
-    decode_msg, decode_psbt, AcceptOfferParams, AcceptResult, ContractError, SignResult,
-};
-
-/// One CET adaptor signature to produce.
-#[derive(Clone, uniffi::Record)]
-pub struct CetSigningRequest {
-    /// The CET as a BIP-174 PSBT spending the 2-of-2 funding output, with its
-    /// `witness_utxo` and `witness_script` set.
-    pub psbt: Vec<u8>,
-    /// The 33-byte point the signature is encrypted to: the oracle outcome
-    /// this CET pays out on.
-    pub adaptor_point: Vec<u8>,
+/// One adaptor signature to make: which CET it signs, and the point it is
+/// encrypted to. The point is the oracle outcome that CET pays out on.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct AdaptorPoint {
+    /// The CET's index in the contract's CETs.
+    pub cet_index: u32,
+    /// The 33-byte adaptor point.
+    pub point: PublicKey,
 }
 
-/// Everything one party signs with its contract key in one step.
+/// Everything one party's contract key signs in one step.
 #[derive(Clone, uniffi::Record)]
-pub struct SigningRequest {
-    /// The key every refund and CET signature must verify against: this
-    /// party's funding public key, with the offer's temporary id and the
-    /// contract id, all from the messages.
+pub struct ContractSigningRequest {
+    /// The key that must sign.
     pub key: ContractKeyRequest,
-    /// The refund transaction as a PSBT spending the 2-of-2 funding output,
-    /// with its `witness_utxo` and `witness_script` set.
-    pub refund_psbt: Vec<u8>,
-    /// One entry per adaptor signature, in the order they are returned.
-    pub cets: Vec<CetSigningRequest>,
-    /// This party's halves of the splice (DLC) inputs. Nothing to sign unless
-    /// the offer splices a contract.
-    pub splice: SpliceSigningRequest,
+    /// The refund transaction, spending the 2-of-2 funding output.
+    pub refund: Psbt,
+    /// Every CET, each spending the 2-of-2 funding output.
+    pub cets: Vec<Psbt>,
+    /// The adaptor signatures to make, in the order to return them. A CET
+    /// appears once for every combination of oracle outcomes that settles to it.
+    pub adaptor_points: Vec<AdaptorPoint>,
 }
 
-/// This party's half of every splice (DLC) input: part of each
-/// [`SigningRequest`], and what [`prepare_finalize_sign`] returns to the
-/// accepting party once the offerer's sign message has been verified.
-#[derive(Clone, uniffi::Record)]
-pub struct SpliceSigningRequest {
-    /// The funding transaction as a PSBT. Splice (DLC) inputs carry their
-    /// `witness_utxo` and 2-of-2 `witness_script` here, unlike in
-    /// `create_funding_psbt`, so a signer can produce this party's half.
-    pub funding_psbt: Vec<u8>,
-    /// The funding transaction input indexes of the splice (DLC) inputs this
-    /// party signs a half of. Empty unless the offer splices a contract.
-    pub dlc_inputs: Vec<DlcInputSigningRequest>,
-}
-
-/// A signer's answer to a [`SigningRequest`]'s refund and CETs.
+/// A signer's answer to a [`ContractSigningRequest`].
 #[derive(Clone, uniffi::Record)]
 pub struct ContractSignatures {
-    /// The 64-byte compact (R‖S) ECDSA signature of the refund, SIGHASH_ALL.
-    pub refund_signature: Vec<u8>,
-    /// The 162-byte ECDSA adaptor signatures, in the request's `cets` order.
-    pub cet_adaptor_signatures: Vec<Vec<u8>>,
+    /// The 64-byte compact (R‖S) signature of the refund, SIGHASH_ALL. A PSBT
+    /// signer's `partialSig` is this in DER with a sighash byte:
+    /// `script.signature.decode(partialSig.signature).signature`.
+    pub refund_signature: Signature,
+    /// The 162-byte adaptor signatures, one per `adaptor_points` entry.
+    pub cet_adaptor_signatures: Vec<AdaptorSignature>,
 }
 
-/// A signer's half of one splice (DLC) input's 2-of-2.
+/// A wallet input this party signs in the funding PSBT.
 #[derive(Clone, uniffi::Record)]
-pub struct DlcInputSignature {
-    /// The funding transaction input index, from the request's
-    /// `dlc_inputs`.
+pub struct WalletInput {
+    /// The input's index in the funding transaction.
     pub input_index: u32,
-    /// The 64-byte compact (R‖S) ECDSA signature, SIGHASH_ALL.
-    pub signature: Vec<u8>,
+    pub input_serial_id: u64,
+    /// The amount the input spends.
+    pub value: Amount,
+    /// The script the input spends.
+    pub script_pubkey: ScriptBuf,
 }
 
-/// A splice input's signing identity, read from the offer. No previous
-/// contract data needs to be supplied by the caller.
+/// A splice input this party signs one half of, with its key of the previous
+/// contract.
 #[derive(Clone, uniffi::Record)]
-pub struct DlcInputSigningRequest {
+pub struct SpliceInput {
+    /// The input's index in the funding transaction.
     pub input_index: u32,
+    pub input_serial_id: u64,
+    /// The key that must sign: this party's key in the previous contract.
     pub key: ContractKeyRequest,
 }
 
-/// Serializable preparation state. Preserve both messages exactly; signatures
-/// are verified against the transactions reconstructed from them on completion.
+/// The funding PSBT and the inputs of it this party signs.
 #[derive(Clone, uniffi::Record)]
-pub struct SigningContext {
-    pub offer: Vec<u8>,
-    pub accept: Vec<u8>,
+pub struct FundingSigningRequest {
+    pub psbt: Psbt,
+    pub wallet_inputs: Vec<WalletInput>,
+    /// Empty unless the offer splices a contract.
+    pub splice_inputs: Vec<SpliceInput>,
 }
 
+/// What the accepting party signs to accept an offer.
 #[derive(Clone, uniffi::Record)]
-pub struct PreparedContract {
-    pub context: SigningContext,
-    pub request: SigningRequest,
+pub struct AcceptRequest {
+    /// The party the request was made with, its omitted serial ids drawn.
+    /// Store it: [`complete_accept`] needs these exact values.
+    pub party: ContractPartyParams,
+    pub contract: ContractSigningRequest,
+    /// This party's funding inputs. Sign them now, or leave them for
+    /// [`finalize_request`].
+    pub funding: FundingSigningRequest,
 }
 
-/// Contract signatures plus wallet funding witnesses and splice input halves.
+/// What the offering party signs to answer an accept.
 #[derive(Clone, uniffi::Record)]
-pub struct SigningResponse {
-    pub contract: ContractSignatures,
-    pub signed_funding_psbt: Vec<u8>,
-    #[uniffi(default = [])]
-    pub dlc_input_signatures: Vec<DlcInputSignature>,
+pub struct SignRequest {
+    pub contract: ContractSigningRequest,
+    pub funding: FundingSigningRequest,
 }
 
-/// Prepare an accept, choosing omitted serial ids once. Persist `context`
-/// while waiting for external approval; no key material is retained in it.
+/// Says what the accepting party signs to accept an offer.
+///
+/// Checks the offer's structure but not its timeouts or the caller's clock:
+/// call `validate_offer` first.
 #[uniffi::export]
-pub fn prepare_accept_offer(
-    offer: Vec<u8>,
-    params: AcceptOfferParams,
-) -> Result<PreparedContract, ContractError> {
-    let offer_msg: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept = unsigned_accept(&offer_msg, params)?;
-    let request = signing_request(&offer_msg, &accept, Party::Accept)?;
-    Ok(PreparedContract {
-        context: SigningContext {
-            offer,
-            accept: crate::contract::encode_msg(&accept),
+pub fn accept_request(
+    offer: OfferMessage,
+    party: ContractPartyParams,
+) -> Result<AcceptRequest, ContractError> {
+    let offer = offer.decode()?;
+    let request = ddk_external::accept_request(&offer, party.clone().try_into()?)?;
+    Ok(AcceptRequest {
+        party: ContractPartyParams {
+            payout_serial_id: Some(request.payout_serial_id()),
+            change_serial_id: Some(request.change_serial_id()),
+            ..party
         },
-        request,
+        contract: ContractSigningRequest::new(&offer, request.contract()),
+        funding: FundingSigningRequest::new(&offer, request.funding())?,
     })
 }
 
-/// Verify externally produced signatures and finish the prepared accept.
+/// Verifies the accepting party's signatures and builds the accept message.
+///
+/// `party` is the one [`accept_request`] returned. `funding_psbt` is the
+/// request's, with whatever funding inputs the signer signed; keep the result's
+/// `funding_psbt` to finalize from it.
 #[uniffi::export]
-pub fn complete_accept_offer(
-    context: SigningContext,
+pub fn complete_accept(
+    offer: OfferMessage,
+    party: ContractPartyParams,
     signatures: ContractSignatures,
+    funding_psbt: Psbt,
 ) -> Result<AcceptResult, ContractError> {
-    let offer: OfferDlc = decode_msg(&context.offer, "offer")?;
-    let mut accept: AcceptDlc = decode_msg(&context.accept, "prepared accept")?;
-    let (refund_signature, cet_adaptor_signatures) = decode_contract_signatures(signatures)?;
-    accept.refund_signature = refund_signature;
-    accept.cet_adaptor_signatures = cet_adaptor_signatures;
-    verify_party_signatures(&offer, &accept, Party::Accept)?;
-
-    Ok(AcceptResult::from_rust(ddk_contract::AcceptResult {
-        transactions: ddk_contract::create_dlc_transactions(&offer, &accept)?,
-        funding_psbt: ddk_contract::create_funding_psbt(&offer, &accept)?,
-        accept,
-    }))
+    // Drawing them here would build other transactions than the ones signed.
+    if party.payout_serial_id.is_none() || party.change_serial_id.is_none() {
+        return Err(ContractError::InvalidArgument {
+            message:
+                "complete an accept with the party its request returned: a serial id is missing"
+                    .to_string(),
+        });
+    }
+    let offer = offer.decode()?;
+    let request = ddk_external::accept_request(&offer, party.try_into()?)?;
+    let result =
+        ddk_external::complete_accept(request, signatures.try_into()?, &funding_psbt.decode()?)?;
+    Ok(AcceptResult::new(&offer, result))
 }
 
-/// Validate the accept before requesting any offering-party signatures.
+/// Verifies an accept message and says what the offering party signs.
 #[uniffi::export]
-pub fn prepare_sign_accept(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-) -> Result<PreparedContract, ContractError> {
-    let offer_msg: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept_msg: AcceptDlc = decode_msg(&accept, "accept")?;
-    verify_party_signatures(&offer_msg, &accept_msg, Party::Accept)?;
-    let request = signing_request(&offer_msg, &accept_msg, Party::Offer)?;
-    Ok(PreparedContract {
-        context: SigningContext { offer, accept },
-        request,
+pub fn sign_request(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+) -> Result<SignRequest, ContractError> {
+    let offer = offer.decode()?;
+    let request = ddk_external::sign_request(&offer, &accept.decode()?)?;
+    Ok(SignRequest {
+        contract: ContractSigningRequest::new(&offer, request.contract()),
+        funding: FundingSigningRequest::new(&offer, request.funding())?,
     })
 }
 
-/// Complete SignDlc from the prepared context and signatures. Wallet inputs
-/// must have finalized witnesses; splice halves are verified and assembled here.
+/// Verifies the offering party's signatures and builds the sign message.
 #[uniffi::export]
-pub fn complete_sign_accept(
-    context: SigningContext,
-    signatures: SigningResponse,
-) -> Result<SignResult, ContractError> {
-    let offer: OfferDlc = decode_msg(&context.offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&context.accept, "accept")?;
-    verify_party_signatures(&offer, &accept, Party::Accept)?;
-    let SigningResponse {
-        contract: signatures,
-        signed_funding_psbt,
-        dlc_input_signatures,
-    } = signatures;
-
-    let (refund_signature, cet_adaptor_signatures) = decode_contract_signatures(signatures)?;
-    advanced::verify_cet_adaptor_signatures(
-        &offer,
-        &accept,
-        Party::Offer,
-        &refund_signature,
-        &cet_adaptor_signatures,
-    )?;
-
-    let transactions = ddk_contract::create_dlc_transactions(&offer, &accept)?;
-    let psbt = decode_psbt(&signed_funding_psbt)?;
-    ensure_psbt_spends(&psbt, &transactions.fund)?;
-    let mut dlc_signatures = DlcInputSignatures::decode(dlc_input_signatures)?;
-
-    let funding_signatures = offer
-        .funding_inputs
-        .iter()
-        .map(|input| {
-            let input_index = funding_input_index(&offer, &accept, input.input_serial_id)?;
-            let witness = match &input.dlc_input {
-                Some(dlc_input) => {
-                    let signature = dlc_signatures.take_verified(
-                        input_index,
-                        &transactions.fund,
-                        &input.into(),
-                        &dlc_input.local_fund_pubkey,
-                    )?;
-                    Witness::from_slice(&[signature])
-                }
-                None => finalized_witness(&psbt, input_index)?,
-            };
-            Ok(advanced::funding_signature_from_witness(witness))
-        })
-        .collect::<Result<Vec<FundingSignature>, ContractError>>()?;
-    dlc_signatures.ensure_all_used()?;
-
-    let sign = SignDlc {
-        protocol_version: offer.protocol_version,
-        contract_id: advanced::compute_contract_id(&offer, &accept)?,
-        cet_adaptor_signatures,
-        refund_signature,
-        funding_signatures: FundingSignatures { funding_signatures },
-        tlvs: Default::default(),
-    };
-    Ok(SignResult::from_rust(ddk_contract::SignResult {
-        sign,
-        transactions,
-    }))
-}
-
-/// Completes the funding transaction for an accepting party whose contract key
-/// is held externally: the same result as `finalize_sign`, with this party's
-/// half of each splice input taken from `dlc_input_signatures`
-/// (`prepare_finalize_sign` lists them) rather than derived from keys.
-///
-/// `signed_funding_psbt` carries finalized witnesses for the accepting party's
-/// wallet inputs; with none, the unsigned funding PSBT is enough.
-#[uniffi::export(default(dlc_input_signatures))]
-pub fn finalize_sign_with_signatures(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-    sign: Vec<u8>,
-    signed_funding_psbt: Vec<u8>,
-    dlc_input_signatures: Vec<DlcInputSignature>,
-) -> Result<Vec<u8>, ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&accept, "accept")?;
-    let sign: SignDlc = decode_msg(&sign, "sign")?;
-
-    let transactions = verified_sign_transactions(&offer, &accept, &sign)?;
-    let offer_signatures = &sign.funding_signatures.funding_signatures;
-    let psbt = decode_psbt(&signed_funding_psbt)?;
-    let accept_signatures =
-        advanced::funding_signatures_from_psbt(&offer, &accept, Party::Accept, &psbt)?;
-    let mut dlc_signatures = DlcInputSignatures::decode(dlc_input_signatures)?;
-
-    // Splice halves sign the unsigned transaction: a SegWit sighash does not
-    // commit to the other inputs' witnesses.
-    let unsigned = &transactions.fund;
-    let mut funding_transaction = transactions.fund.clone();
-    for (input, offer_signature) in offer.funding_inputs.iter().zip(offer_signatures) {
-        let input_index = funding_input_index(&offer, &accept, input.input_serial_id)?;
-        let elements = offer_signature
-            .witness_elements
-            .iter()
-            .map(|element| element.witness.clone())
-            .collect::<Vec<_>>();
-        funding_transaction.input[input_index].witness = match &input.dlc_input {
-            Some(dlc_input) => {
-                let dlc_input_info: DlcInputInfo = input.into();
-                let offer_half = elements[0].clone();
-                let accept_half = dlc_signatures.take_verified(
-                    input_index,
-                    unsigned,
-                    &dlc_input_info,
-                    &dlc_input.remote_fund_pubkey,
-                )?;
-                ddk_dlc::dlc_input::combine_dlc_input_signatures(
-                    &dlc_input_info,
-                    &accept_half,
-                    &offer_half,
-                    &dlc_input.remote_fund_pubkey,
-                    &dlc_input.local_fund_pubkey,
-                )
-            }
-            None => Witness::from_slice(&elements),
-        };
-    }
-    for (input, signature) in accept
-        .funding_inputs
-        .iter()
-        .zip(&accept_signatures.funding_signatures)
-    {
-        let input_index = funding_input_index(&offer, &accept, input.input_serial_id)?;
-        funding_transaction.input[input_index].witness = Witness::from_slice(
-            &signature
-                .witness_elements
-                .iter()
-                .map(|element| &element.witness)
-                .collect::<Vec<_>>(),
-        );
-    }
-    dlc_signatures.ensure_all_used()?;
-
-    Ok(bitcoin::consensus::serialize(&funding_transaction))
-}
-
-fn verified_sign_transactions(
-    offer: &OfferDlc,
-    accept: &AcceptDlc,
-    sign: &SignDlc,
-) -> Result<ddk_dlc::DlcTransactions, ContractError> {
-    if sign.protocol_version != offer.protocol_version {
-        return Err(ContractError::InvalidSign {
-            message: "offer and sign protocol versions differ".to_string(),
-        });
-    }
-    if sign.contract_id != advanced::compute_contract_id(offer, accept)? {
-        return Err(ContractError::InvalidSign {
-            message: "sign message contract id does not match the rebuilt funding transaction"
-                .to_string(),
-        });
-    }
-    advanced::verify_cet_adaptor_signatures(
-        offer,
-        accept,
-        Party::Offer,
-        &sign.refund_signature,
-        &sign.cet_adaptor_signatures,
-    )?;
-    let offer_signatures = &sign.funding_signatures.funding_signatures;
-    if offer_signatures.len() != offer.funding_inputs.len() {
-        return Err(ContractError::InvalidSign {
-            message: format!(
-                "sign message carries {} funding signatures but the offer has {} funding inputs",
-                offer_signatures.len(),
-                offer.funding_inputs.len()
-            ),
-        });
-    }
-
-    let transactions = ddk_contract::create_dlc_transactions(offer, accept)?;
-    let secp = Secp256k1::verification_only();
-    for (input, signature) in offer.funding_inputs.iter().zip(offer_signatures) {
-        let index = funding_input_index(offer, accept, input.input_serial_id)?;
-        let first =
-            signature
-                .witness_elements
-                .first()
-                .ok_or_else(|| ContractError::InvalidSign {
-                    message: format!("funding signature for input {index} is empty"),
-                })?;
-        if let Some(dlc_input) = &input.dlc_input {
-            ddk_dlc::dlc_input::verify_dlc_funding_input_signature(
-                &secp,
-                &transactions.fund,
-                index,
-                &input.into(),
-                first.witness.clone(),
-                &dlc_input.local_fund_pubkey,
-            )
-            .map_err(|e| ContractError::InvalidSign {
-                message: format!("invalid signature for DLC input {index}: {e}"),
-            })?;
-        }
-    }
-    Ok(transactions)
-}
-
-/// The accept message `params` produce, without its signatures: enough to
-/// rebuild every transaction, which none of its signatures take part in.
-/// Mirrors the message `ddk::contract::accept_offer` builds.
-fn unsigned_accept(
-    offer: &OfferDlc,
-    params: AcceptOfferParams,
-) -> Result<AcceptDlc, ContractError> {
-    let RustAcceptOfferParams {
-        party,
-        min_timeout_interval,
-        max_timeout_interval,
-        now_unix,
-    } = params.into_rust()?;
-    ddk_contract::validate_offer(offer, min_timeout_interval, max_timeout_interval, now_unix)?;
-
-    let payout_serial_id = party.payout_serial_id.unwrap_or_else(random);
-    let change_serial_id = party.change_serial_id.unwrap_or_else(random);
-    let accept_collateral = offer
-        .get_total_collateral()
-        .checked_sub(offer.offer_collateral)
-        .ok_or_else(|| ContractError::InvalidOffer {
-            message: "offer collateral exceeds total collateral".to_string(),
-        })?;
-
-    Ok(AcceptDlc {
-        protocol_version: offer.protocol_version,
-        temporary_contract_id: offer.temporary_contract_id,
-        accept_collateral,
-        funding_pubkey: party.funding_pubkey,
-        payout_spk: party.payout_spk,
-        payout_serial_id,
-        funding_inputs: party.funding_inputs,
-        change_spk: party.change_spk,
-        change_serial_id,
-        cet_adaptor_signatures: CetAdaptorSignatures::from(&[][..]),
-        // A placeholder in the prepared context, replaced before completion
-        // verifies the message. Rebuilt transactions do not depend on it.
-        refund_signature: Signature::from_compact(&[1; 64]).expect("a valid compact signature"),
-        negotiation_fields: None,
-        tlvs: Default::default(),
-    })
-}
-
-/// Builds `party`'s signing request for the contract `offer` and `accept`
-/// describe.
-fn signing_request(
-    offer: &OfferDlc,
-    accept: &AcceptDlc,
-    party: Party,
-) -> Result<SigningRequest, ContractError> {
-    let transactions = ddk_contract::create_dlc_transactions(offer, accept)?;
-    let funding_pubkey = match party {
-        Party::Offer => offer.funding_pubkey,
-        Party::Accept => accept.funding_pubkey,
-    };
-
-    let cets = cet_adaptor_points(offer)?
-        .into_iter()
-        .map(|(cet_index, adaptor_point)| {
-            let cet = transactions
-                .cets
-                .get(cet_index)
-                .ok_or_else(|| ContractError::Dlc {
-                    message: format!("the contract has no CET {cet_index}"),
-                })?;
-            Ok(CetSigningRequest {
-                psbt: funding_spend_psbt(&transactions, cet)?,
-                adaptor_point: adaptor_point.serialize().to_vec(),
-            })
-        })
-        .collect::<Result<Vec<_>, ContractError>>()?;
-
-    Ok(SigningRequest {
-        key: ContractKeyRequest {
-            funding_pubkey: funding_pubkey.serialize().to_vec(),
-            temporary_contract_id: offer.temporary_contract_id.to_vec(),
-            contract_id: advanced::compute_contract_id(offer, accept)?.to_vec(),
-        },
-        refund_psbt: funding_spend_psbt(&transactions, &transactions.refund)?,
-        cets,
-        splice: splice_signing_request(offer, accept, party)?,
-    })
-}
-
-/// `party`'s half of every splice input. Both parties sign a half of each, so
-/// both get the same indexes.
-fn splice_signing_request(
-    offer: &OfferDlc,
-    accept: &AcceptDlc,
-    party: Party,
-) -> Result<SpliceSigningRequest, ContractError> {
-    let mut funding_psbt = ddk_contract::create_funding_psbt(offer, accept)?;
-    let mut dlc_inputs = Vec::new();
-    for input in &offer.funding_inputs {
-        let Some(dlc_input) = &input.dlc_input else {
-            continue;
-        };
-        let input_index = funding_input_index(offer, accept, input.input_serial_id)?;
-        let dlc_input_info: DlcInputInfo = input.into();
-        let spent = dlc_input_info
-            .fund_tx
-            .output
-            .get(dlc_input_info.fund_vout as usize)
-            .ok_or_else(|| ContractError::InvalidFundingInput {
-                message: format!("DLC input {input_index} spends an output that does not exist"),
-            })?;
-        funding_psbt.inputs[input_index].witness_utxo = Some(spent.clone());
-        funding_psbt.inputs[input_index].witness_script = Some(ddk_dlc::make_funding_redeemscript(
-            &dlc_input.local_fund_pubkey,
-            &dlc_input.remote_fund_pubkey,
-        ));
-        let pubkey = match party {
-            Party::Offer => dlc_input.local_fund_pubkey,
-            Party::Accept => dlc_input.remote_fund_pubkey,
-        };
-        dlc_inputs.push(DlcInputSigningRequest {
-            input_index: input_index as u32,
-            key: ContractKeyRequest {
-                funding_pubkey: pubkey.serialize().to_vec(),
-                temporary_contract_id: splice_temporary_contract_id(
-                    &dlc_input_info,
-                    &dlc_input.contract_id,
-                )
-                .to_vec(),
-                contract_id: dlc_input.contract_id.to_vec(),
-            },
-        });
-    }
-    Ok(SpliceSigningRequest {
-        funding_psbt: funding_psbt.serialize(),
-        dlc_inputs,
-    })
-}
-
-/// The previous contract's temporary id, recovered from its splice input. The
-/// contract id is the funding txid combined with the temporary id, with the
-/// funding output index folded into the last two bytes, so the input's
-/// funding transaction and contract id give the temporary id back.
-fn splice_temporary_contract_id(input: &DlcInputInfo, contract_id: &[u8; 32]) -> [u8; 32] {
-    let txid = input.fund_tx.compute_txid().to_byte_array();
-    let vout = input.fund_vout as u16;
-    let mut temporary_contract_id = [0u8; 32];
-    for (i, byte) in temporary_contract_id.iter_mut().enumerate() {
-        *byte = contract_id[i] ^ txid[31 - i];
-    }
-    temporary_contract_id[30] ^= ((vout >> 8) & 0xff) as u8;
-    temporary_contract_id[31] ^= (vout & 0xff) as u8;
-    temporary_contract_id
-}
-
-/// The same request preparation serves native providers and external signers.
-pub(crate) fn sign_contract_request(
-    request: &SigningRequest,
-    provider: &dyn ContractSignerProvider,
-) -> Result<ContractSignatures, ContractError> {
-    let signer = provider.get_signer(request.key.clone())?;
-    let refund_signature = signer.sign_ecdsa(psbt_sighash(&request.refund_psbt, 0)?)?;
-    let cet_adaptor_signatures = request
-        .cets
-        .iter()
-        .map(|cet| signer.sign_adaptor(psbt_sighash(&cet.psbt, 0)?, cet.adaptor_point.clone()))
-        .collect::<Result<_, _>>()?;
-    Ok(ContractSignatures {
-        refund_signature,
-        cet_adaptor_signatures,
-    })
-}
-
-pub(crate) fn sign_dlc_inputs(
-    request: &SpliceSigningRequest,
-    provider: &dyn ContractSignerProvider,
-) -> Result<Vec<DlcInputSignature>, ContractError> {
-    request
-        .dlc_inputs
-        .iter()
-        .map(|input| {
-            let signer = provider.get_signer(input.key.clone())?;
-            Ok(DlcInputSignature {
-                input_index: input.input_index,
-                signature: signer.sign_ecdsa(psbt_sighash(
-                    &request.funding_psbt,
-                    input.input_index as usize,
-                )?)?,
-            })
-        })
-        .collect()
-}
-
-/// The funding PSBT with this party's wallet inputs signed by `wallet`, or as
-/// given when this party contributes none. Splice (DLC) inputs are not wallet
-/// inputs: the contract key signs those.
-pub(crate) async fn sign_wallet_inputs(
-    context: &SigningContext,
-    party: Party,
-    funding_psbt: Vec<u8>,
-    wallet: Option<&dyn FundingWallet>,
-) -> Result<Vec<u8>, ContractError> {
-    let has_wallet_inputs = match party {
-        Party::Offer => decode_msg::<OfferDlc>(&context.offer, "offer")?
-            .funding_inputs
-            .iter()
-            .any(|input| input.dlc_input.is_none()),
-        Party::Accept => decode_msg::<AcceptDlc>(&context.accept, "accept")?
-            .funding_inputs
-            .iter()
-            .any(|input| input.dlc_input.is_none()),
-    };
-    if !has_wallet_inputs {
-        return Ok(funding_psbt);
-    }
-    let wallet = wallet.ok_or_else(|| ContractError::Wallet {
-        message: "this party has wallet funding inputs but no wallet to sign them".to_string(),
-    })?;
-    wallet.sign_funding_psbt(funding_psbt).await
-}
-
-pub(crate) fn psbt_sighash(bytes: &[u8], index: usize) -> Result<Vec<u8>, ContractError> {
-    let psbt = decode_psbt(bytes)?;
-    let input = psbt
-        .inputs
-        .get(index)
-        .ok_or_else(|| ContractError::PsbtMismatch {
-            message: "signing input not found".into(),
-        })?;
-    let (Some(script), Some(utxo)) = (&input.witness_script, &input.witness_utxo) else {
-        return Err(ContractError::PsbtMismatch {
-            message: "signing input needs witness_script and witness_utxo".into(),
-        });
-    };
-    ddk_dlc::util::get_sig_hash_msg(&psbt.unsigned_tx, index, script, utxo.value)
-        .map(|msg| msg.as_ref().to_vec())
-        .map_err(|e| ContractError::Dlc {
-            message: e.to_string(),
-        })
-}
-
-/// Verify the offerer's sign message, then return the accepting party's half
-/// of each splice input to sign; `finalize_sign_with_signatures` takes the
-/// signatures. With no `dlc_inputs`, the unsigned funding PSBT is enough.
-///
-/// The accept step's request lists the same inputs, so a signer may produce
-/// its halves then instead; this lets one wait until the peer has signed.
-#[uniffi::export]
-pub fn prepare_finalize_sign(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-    sign: Vec<u8>,
-) -> Result<SpliceSigningRequest, ContractError> {
-    let offer = decode_msg(&offer, "offer")?;
-    let accept = decode_msg(&accept, "accept")?;
-    verified_sign_transactions(&offer, &accept, &decode_msg(&sign, "sign")?)?;
-    splice_signing_request(&offer, &accept, Party::Accept)
-}
-
-/// The adaptor point of every adaptor signature the contract needs, paired
-/// with the index of the CET it signs, in message order.
-///
-/// Mirrors how ddk-manager signs an enum contract: per outcome, one signature
-/// for each combination of `threshold` oracles, the CETs of each execution
-/// info following the previous info's.
-fn cet_adaptor_points(offer: &OfferDlc) -> Result<Vec<(usize, PublicKey)>, ContractError> {
-    let secp = Secp256k1::verification_only();
-    let execution_infos = execution_contract_infos(&offer.contract_info).map_err(|e| {
-        ContractError::InvalidOffer {
-            message: format!("invalid contract info: {e}"),
-        }
-    })?;
-
-    let mut points = Vec::new();
-    let mut first_cet = 0;
-    for info in &execution_infos {
-        let ContractDescriptor::Enum(descriptor) = &info.contract_descriptor else {
-            return Err(ContractError::Unsupported {
-                message: "external signing supports enum-outcome contracts only".to_string(),
-            });
-        };
-        let oracle_infos = info.get_oracle_infos();
-        let combinations: Vec<Vec<usize>> =
-            CombinationIterator::new(oracle_infos.len(), info.threshold).collect();
-        for (outcome_index, outcome) in descriptor.outcome_payouts.iter().enumerate() {
-            let messages = vec![vec![tagged_attestation_msg(&outcome.outcome)]; info.threshold];
-            for combination in &combinations {
-                let oracles = combination
-                    .iter()
-                    .map(|&index| oracle_infos[index].clone())
-                    .collect::<Vec<_>>();
-                let point = ddk_dlc::get_adaptor_point_from_oracle_info(&secp, &oracles, &messages)
-                    .map_err(|e| ContractError::Dlc {
-                        message: format!("could not compute an adaptor point: {e}"),
-                    })?;
-                points.push((first_cet + outcome_index, point));
-            }
-        }
-        first_cet += descriptor.outcome_payouts.len();
-    }
-    Ok(points)
-}
-
-/// A signer's splice-input halves, each used exactly once.
-struct DlcInputSignatures(Vec<(usize, Signature)>);
-
-impl DlcInputSignatures {
-    fn decode(signatures: Vec<DlcInputSignature>) -> Result<Self, ContractError> {
-        signatures
-            .into_iter()
-            .map(|s| {
-                Ok((
-                    s.input_index as usize,
-                    compact_signature(&s.signature, "DLC input")?,
-                ))
-            })
-            .collect::<Result<_, ContractError>>()
-            .map(Self)
-    }
-
-    /// Takes the half for `input_index`, verified against `pubkey`, as a
-    /// DER + SIGHASH_ALL witness element.
-    fn take_verified(
-        &mut self,
-        input_index: usize,
-        funding_transaction: &Transaction,
-        dlc_input: &DlcInputInfo,
-        pubkey: &PublicKey,
-    ) -> Result<Vec<u8>, ContractError> {
-        let position = self
-            .0
-            .iter()
-            .position(|(index, _)| *index == input_index)
-            .ok_or_else(|| ContractError::InvalidFundingInput {
-                message: format!("no signature supplied for DLC input {input_index}"),
-            })?;
-        let (_, signature) = self.0.remove(position);
-        let element = ddk_dlc::util::finalize_sig(&signature, EcdsaSighashType::All);
-        ddk_dlc::dlc_input::verify_dlc_funding_input_signature(
-            &Secp256k1::verification_only(),
-            funding_transaction,
-            input_index,
-            dlc_input,
-            element.clone(),
-            pubkey,
-        )
-        .map_err(|e| ContractError::InvalidFundingInput {
-            message: format!("invalid signature for DLC input {input_index}: {e}"),
-        })?;
-        Ok(element)
-    }
-
-    fn ensure_all_used(&self) -> Result<(), ContractError> {
-        match self.0.first() {
-            Some((index, _)) => Err(ContractError::InvalidFundingInput {
-                message: format!("input {index} is not a DLC input this party signs"),
-            }),
-            None => Ok(()),
-        }
-    }
-}
-
-fn decode_contract_signatures(
+pub fn complete_sign(
+    offer: OfferMessage,
+    accept: AcceptMessage,
     signatures: ContractSignatures,
-) -> Result<(Signature, CetAdaptorSignatures), ContractError> {
-    let refund_signature = compact_signature(&signatures.refund_signature, "refund")?;
-    let adaptor_signatures = signatures
-        .cet_adaptor_signatures
-        .iter()
-        .map(|bytes| {
-            EcdsaAdaptorSignature::from_slice(bytes).map_err(|e| ContractError::Serialization {
-                message: format!("invalid CET adaptor signature: {e}"),
-            })
-        })
-        .collect::<Result<Vec<_>, ContractError>>()?;
-    Ok((
-        refund_signature,
-        CetAdaptorSignatures::from(adaptor_signatures.as_slice()),
-    ))
+    funding_psbt: Psbt,
+) -> Result<SignResult, ContractError> {
+    let offer = offer.decode()?;
+    let request = ddk_external::sign_request(&offer, &accept.decode()?)?;
+    let result =
+        ddk_external::complete_sign(request, signatures.try_into()?, &funding_psbt.decode()?)?;
+    Ok(SignResult::new(&offer, result))
 }
 
-pub(crate) fn compact_signature(bytes: &[u8], what: &str) -> Result<Signature, ContractError> {
-    Signature::from_compact(bytes).map_err(|e| ContractError::Serialization {
-        message: format!("invalid {what} signature, expected 64-byte compact ECDSA: {e}"),
-    })
+/// Verifies the whole signed contract, as `verify_contract` does, and says what
+/// the accepting party signs to complete the funding transaction.
+#[uniffi::export]
+pub fn finalize_request(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    sign: SignMessage,
+) -> Result<FundingSigningRequest, ContractError> {
+    let offer = offer.decode()?;
+    let request = ddk_external::finalize_request(&offer, &accept.decode()?, &sign.decode()?)?;
+    FundingSigningRequest::new(&offer, request.funding())
 }
 
-/// Verifies `party`'s refund and CET adaptor signatures in `accept` (for the
-/// accepting party) or the offering party's, which only a sign message holds.
-fn verify_party_signatures(
+/// Verifies the accepting party's funding signatures and completes the funding
+/// transaction, ready to broadcast. With nothing for this party to sign, pass
+/// the request's PSBT back as it is.
+#[uniffi::export]
+pub fn complete_finalize(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    sign: SignMessage,
+    funding_psbt: Psbt,
+) -> Result<Transaction, ContractError> {
+    let request =
+        ddk_external::finalize_request(&offer.decode()?, &accept.decode()?, &sign.decode()?)?;
+    Ok(ddk_external::complete_finalize(request, &funding_psbt.decode()?)?.into())
+}
+
+/// The contract funding key a request asks for, named the way a provider looks
+/// it up.
+pub(crate) fn contract_key(
     offer: &OfferDlc,
-    accept: &AcceptDlc,
-    party: Party,
-) -> Result<(), ContractError> {
-    Ok(advanced::verify_cet_adaptor_signatures(
-        offer,
-        accept,
-        party,
-        &accept.refund_signature,
-        &accept.cet_adaptor_signatures,
-    )?)
-}
-
-/// A transaction spending the 2-of-2 funding output as a PSBT, with the input's
-/// `witness_utxo` and `witness_script` set so a signer can compute its sighash.
-pub(crate) fn funding_spend_psbt(
-    transactions: &ddk_dlc::DlcTransactions,
-    transaction: &Transaction,
-) -> Result<Vec<u8>, ContractError> {
-    let mut psbt = unsigned_psbt(transaction)?;
-    psbt.inputs[0].witness_utxo = Some(transactions.get_fund_output().clone());
-    psbt.inputs[0].witness_script = Some(transactions.funding_witness_script.clone());
-    Ok(psbt.serialize())
-}
-
-fn unsigned_psbt(transaction: &Transaction) -> Result<Psbt, ContractError> {
-    Psbt::from_unsigned_tx(transaction.clone()).map_err(|e| ContractError::PsbtMismatch {
-        message: format!("could not create PSBT: {e}"),
-    })
-}
-
-fn ensure_psbt_spends(psbt: &Psbt, funding_transaction: &Transaction) -> Result<(), ContractError> {
-    if psbt.unsigned_tx.compute_txid() != funding_transaction.compute_txid() {
-        return Err(ContractError::PsbtMismatch {
-            message: "the funding PSBT does not match the funding transaction rebuilt from the \
-                      messages"
-                .to_string(),
-        });
+    request: &ddk_external::ContractSigningRequest,
+) -> ContractKeyRequest {
+    let funding_outpoint = request.refund.unsigned_tx.input[0].previous_output;
+    ContractKeyRequest {
+        funding_pubkey: request.funding_pubkey.into(),
+        temporary_contract_id: offer.temporary_contract_id.to_vec(),
+        contract_id: advanced::contract_id_from_outpoint(
+            funding_outpoint,
+            &offer.temporary_contract_id,
+        )
+        .to_vec(),
     }
-    Ok(())
 }
 
-fn finalized_witness(psbt: &Psbt, input_index: usize) -> Result<Witness, ContractError> {
-    psbt.inputs
-        .get(input_index)
-        .and_then(|input| input.final_script_witness.clone())
-        .filter(|witness| !witness.is_empty())
-        .ok_or(ContractError::MissingFinalizedInput {
-            input_index: input_index as u32,
-        })
-}
-
-/// A funding input's position in the funding transaction: inputs are ordered
-/// by ascending serial id across both parties.
-fn funding_input_index(
+/// The previous contract's key a splice input asks for.
+pub(crate) fn splice_key(
     offer: &OfferDlc,
-    accept: &AcceptDlc,
-    input_serial_id: u64,
-) -> Result<usize, ContractError> {
-    let mut serial_ids = offer
+    input: &ddk_external::SpliceInputToSign,
+) -> Result<ContractKeyRequest, ContractError> {
+    let previous_contract_id = offer
         .funding_inputs
         .iter()
-        .chain(&accept.funding_inputs)
-        .map(|input| input.input_serial_id)
-        .collect::<Vec<_>>();
-    serial_ids.sort_unstable();
-    serial_ids
-        .binary_search(&input_serial_id)
-        .map_err(|_| ContractError::InvalidFundingInput {
-            message: format!("funding input serial id {input_serial_id} was not found"),
+        .find(|candidate| candidate.input_serial_id == input.input_serial_id)
+        .and_then(|candidate| candidate.dlc_input.as_ref())
+        .map(|dlc_input| dlc_input.contract_id.to_vec())
+        .ok_or_else(|| ContractError::InvalidOffer {
+            message: format!("no splice input has serial id {}", input.input_serial_id),
+        })?;
+    Ok(ContractKeyRequest {
+        funding_pubkey: input.funding_pubkey.into(),
+        temporary_contract_id: input.temporary_contract_id.to_vec(),
+        contract_id: previous_contract_id,
+    })
+}
+
+impl ContractSigningRequest {
+    fn new(offer: &OfferDlc, request: &ddk_external::ContractSigningRequest) -> Self {
+        Self {
+            key: contract_key(offer, request),
+            refund: request.refund.clone().into(),
+            cets: request.cets.iter().cloned().map(Psbt::from).collect(),
+            adaptor_points: request
+                .adaptor_points
+                .iter()
+                .map(AdaptorPoint::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<&(usize, secp256k1_zkp::PublicKey)> for AdaptorPoint {
+    fn from((cet_index, point): &(usize, secp256k1_zkp::PublicKey)) -> Self {
+        Self {
+            cet_index: *cet_index as u32,
+            point: (*point).into(),
+        }
+    }
+}
+
+impl AdaptorPoint {
+    pub(crate) fn decode(&self) -> Result<(usize, secp256k1_zkp::PublicKey), ContractError> {
+        Ok((self.cet_index as usize, self.point.decode()?))
+    }
+}
+
+impl FundingSigningRequest {
+    fn new(
+        offer: &OfferDlc,
+        request: &ddk_external::FundingSigningRequest,
+    ) -> Result<Self, ContractError> {
+        Ok(Self {
+            psbt: request.psbt.clone().into(),
+            wallet_inputs: request
+                .wallet_inputs
+                .iter()
+                .map(|input| WalletInput {
+                    input_index: input.input_index as u32,
+                    input_serial_id: input.input_serial_id,
+                    value: input.prevout.value,
+                    script_pubkey: input.prevout.script_pubkey.clone(),
+                })
+                .collect(),
+            splice_inputs: request
+                .splice_inputs
+                .iter()
+                .map(|input| {
+                    Ok(SpliceInput {
+                        input_index: input.input_index as u32,
+                        input_serial_id: input.input_serial_id,
+                        key: splice_key(offer, input)?,
+                    })
+                })
+                .collect::<Result<_, ContractError>>()?,
         })
+    }
+}
+
+impl TryFrom<ContractSignatures> for ddk_external::ContractSignatures {
+    type Error = ContractError;
+
+    fn try_from(signatures: ContractSignatures) -> Result<Self, ContractError> {
+        Ok(Self::new(
+            bitcoin::ecdsa::Signature::sighash_all(signatures.refund_signature.decode()?),
+            signatures
+                .cet_adaptor_signatures
+                .iter()
+                .map(AdaptorSignature::decode)
+                .collect::<Result<_, _>>()?,
+        ))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::contract::tests::{
-        attestation_ref, finalize_sign, offerer_signed_funding_psbt, sign_accept, signers,
-        single_funded_offer, splice_fixture,
+        attestation_ref, finalize_sign, numeric_attestation_ref, numeric_contract_info,
+        settled_cet, sign_accept, signers, single_funded_offer, single_funded_offer_of,
+        splice_fixture, wallet_signed,
     };
     use crate::contract::{
-        compute_contract_id, contract_cet_transaction, create_funding_psbt, to_array_32,
-        validate_accept, validate_sign, ContractKeyProvider,
+        accept_offer, compute_contract_id, validate_accept, verify_contract, AcceptOfferParams,
     };
-    use secp256k1_zkp::{Message, SecretKey};
+    use crate::keys::ContractKeyProvider;
+    use crate::signer::{sign_contract, ContractSigner, ContractSignerProvider};
+    use crate::wire::to_array_32;
+    use ddk::contract as ddk_contract;
+    use secp256k1_zkp::{Secp256k1, SecretKey};
+    use std::sync::Arc;
 
-    /// Signs a request the way an external signer does: from its PSBTs,
-    /// adaptor points and input indexes alone, never the messages. ECDSA here is
-    /// RFC 6979 low-R, as in ddk, so its funding-transaction signatures are the
-    /// same bytes the key-based path produces. Adaptor signatures also use
-    /// deterministic nonces so complete messages can be compared byte-for-byte.
-    struct RequestSigner {
-        contract_key: SecretKey,
-        /// The previous contract's key, for a splice.
-        dlc_input_key: Option<SecretKey>,
+    fn contract_key(keys: &ContractKeyProvider, temporary_contract_id: &[u8]) -> SecretKey {
+        let temp_id = to_array_32(temporary_contract_id, "temporary_contract_id").unwrap();
+        keys.inner.funding_secret_key(temp_id).unwrap()
     }
 
-    impl RequestSigner {
-        fn for_contract(keys: &ContractKeyProvider, temporary_contract_id: &[u8]) -> Self {
-            let temp_id = to_array_32(temporary_contract_id, "temporary_contract_id").unwrap();
-            RequestSigner {
-                contract_key: keys.inner.funding_secret_key(temp_id).unwrap(),
-                dlc_input_key: None,
-            }
-        }
-
-        fn sign(&self, request: &SigningRequest) -> (ContractSignatures, Vec<DlcInputSignature>) {
-            let secp = Secp256k1::new();
-            let refund = Psbt::deserialize(&request.refund_psbt).unwrap();
-            let refund_signature = secp
-                .sign_ecdsa_low_r(&sighash(&refund, 0), &self.contract_key)
-                .serialize_compact()
-                .to_vec();
-            let cet_adaptor_signatures = request
-                .cets
-                .iter()
-                .map(|cet| {
-                    let psbt = Psbt::deserialize(&cet.psbt).unwrap();
-                    EcdsaAdaptorSignature::encrypt_no_aux_rand(
-                        &secp,
-                        &sighash(&psbt, 0),
-                        &self.contract_key,
-                        &PublicKey::from_slice(&cet.adaptor_point).unwrap(),
-                    )
-                    .as_ref()
-                    .to_vec()
-                })
-                .collect();
-            (
-                ContractSignatures {
-                    refund_signature,
-                    cet_adaptor_signatures,
-                },
-                self.sign_splice(&request.splice),
+    /// Signs this party's splice halves the way a PSBT signer does: from the
+    /// PSBT and the input list alone, leaving a partial signature.
+    fn sign_splice(request: &FundingSigningRequest, key: &SecretKey) -> Psbt {
+        let secp = Secp256k1::new();
+        let mut psbt = request.psbt.decode().unwrap();
+        for input in &request.splice_inputs {
+            let index = input.input_index as usize;
+            let fields = &psbt.inputs[index];
+            let message = ddk_dlc::util::get_sig_hash_msg(
+                &psbt.unsigned_tx,
+                index,
+                fields.witness_script.as_ref().unwrap(),
+                fields.witness_utxo.as_ref().unwrap().value,
             )
+            .unwrap();
+            let signature =
+                bitcoin::ecdsa::Signature::sighash_all(secp.sign_ecdsa_low_r(&message, key));
+            psbt.inputs[index]
+                .partial_sigs
+                .insert(bitcoin::PublicKey::new(key.public_key(&secp)), signature);
         }
-
-        fn sign_splice(&self, request: &SpliceSigningRequest) -> Vec<DlcInputSignature> {
-            let secp = Secp256k1::new();
-            let funding = Psbt::deserialize(&request.funding_psbt).unwrap();
-            request
-                .dlc_inputs
-                .iter()
-                .map(|input| DlcInputSignature {
-                    input_index: input.input_index,
-                    signature: secp
-                        .sign_ecdsa_low_r(
-                            &sighash(&funding, input.input_index as usize),
-                            self.dlc_input_key.as_ref().unwrap(),
-                        )
-                        .serialize_compact()
-                        .to_vec(),
-                })
-                .collect()
-        }
+        psbt.into()
     }
 
-    fn sighash(psbt: &Psbt, input_index: usize) -> Message {
-        let input = &psbt.inputs[input_index];
-        ddk_dlc::util::get_sig_hash_msg(
-            &psbt.unsigned_tx,
-            input_index,
-            input.witness_script.as_ref().unwrap(),
-            input.witness_utxo.as_ref().unwrap().value,
+    /// Accepts through the request alone, as an external signer would.
+    fn externally_accepted(
+        offer: &OfferMessage,
+        party: ContractPartyParams,
+        key: SecretKey,
+    ) -> AcceptResult {
+        let request = accept_request(offer.clone(), party).unwrap();
+        let signatures = sign_contract(request.contract, key.into()).unwrap();
+        complete_accept(
+            offer.clone(),
+            request.party,
+            signatures,
+            request.funding.psbt,
         )
         .unwrap()
     }
 
-    fn sign_message(bytes: &[u8]) -> SignDlc {
-        decode_msg(bytes, "sign").unwrap()
-    }
-
     /// Both parties sign externally, and the contract is the one the key-based
-    /// functions build: the same contract id and refund signature, a
-    /// byte-identical funding transaction, and CETs either party can settle
-    /// with the other's externally made adaptor signatures.
+    /// functions build: the same contract id and refund signature, an identical
+    /// funding transaction, and a CET that settles from the externally made
+    /// adaptor signatures.
     #[test]
     fn an_external_signer_reproduces_the_key_based_contract() {
         let fixture = single_funded_offer();
         let offer = fixture.offer.clone();
-        let acceptor = RequestSigner::for_contract(&fixture.acceptor_keys, &fixture.offer_temp_id);
-        let offerer = RequestSigner::for_contract(&fixture.offerer_keys, &fixture.offer_temp_id);
+        let acceptor_key = contract_key(&fixture.acceptor_keys, &fixture.offer_temp_id);
+        let offerer_key = contract_key(&fixture.offerer_keys, &fixture.offer_temp_id);
 
-        let request = prepare_accept_offer(offer.clone(), fixture.accept_params.clone())
-            .unwrap()
-            .request;
+        let request = accept_request(offer.clone(), fixture.accept_params.party.clone()).unwrap();
         assert_eq!(
-            request.key.funding_pubkey,
+            request.contract.key.funding_pubkey,
             fixture.accept_params.party.funding_pubkey
         );
-        assert_eq!(request.key.temporary_contract_id, fixture.offer_temp_id);
-        assert_eq!(request.cets.len(), 2, "one per outcome of the one oracle");
-        assert!(request.splice.dlc_inputs.is_empty());
-        let (signatures, _) = acceptor.sign(&request);
-        let accept = complete_accept_offer(
-            prepare_accept_offer(offer.clone(), fixture.accept_params.clone())
-                .unwrap()
-                .context,
-            signatures,
-        )
-        .unwrap()
-        .accept;
-        validate_accept(offer.clone(), accept.clone()).unwrap();
         assert_eq!(
-            request.key.contract_id,
-            compute_contract_id(offer.clone(), accept.clone()).unwrap()
+            request.contract.key.temporary_contract_id,
+            fixture.offer_temp_id
         );
-
-        let signed_psbt = offerer_signed_funding_psbt(&offer, &accept, &fixture.offerer_descriptor);
-        let (signatures, _) = offerer.sign(
-            &prepare_sign_accept(offer.clone(), accept.clone())
-                .unwrap()
-                .request,
+        assert_eq!(
+            request.contract.adaptor_points.len(),
+            2,
+            "one per outcome of the one oracle"
         );
-        let sign = complete_sign_accept(
-            SigningContext {
-                offer: offer.clone(),
-                accept: accept.clone(),
-            },
-            SigningResponse {
-                contract: signatures,
-                signed_funding_psbt: signed_psbt.clone(),
-                dlc_input_signatures: vec![],
-            },
-        )
-        .unwrap()
-        .sign;
-        validate_sign(offer.clone(), accept.clone(), sign.clone()).unwrap();
+        assert!(request.funding.splice_inputs.is_empty());
+        assert!(request.funding.wallet_inputs.is_empty());
+        let accepted =
+            externally_accepted(&offer, fixture.accept_params.party.clone(), acceptor_key);
+        let accept = accepted.accept;
+        validate_accept(offer.clone(), accept.clone()).unwrap();
+        let contract_id = compute_contract_id(offer.clone(), accept.clone()).unwrap();
+        assert_eq!(request.contract.key.contract_id, contract_id);
+        assert_eq!(accepted.contract_id, contract_id);
 
-        let unsigned_psbt = create_funding_psbt(offer.clone(), accept.clone()).unwrap();
-        let funding_transaction = finalize_sign_with_signatures(
+        let request = sign_request(offer.clone(), accept.clone()).unwrap();
+        assert_eq!(request.funding.wallet_inputs.len(), 1);
+        assert_eq!(request.funding.wallet_inputs[0].input_serial_id, 100);
+        let signed = complete_sign(
             offer.clone(),
             accept.clone(),
-            sign.clone(),
-            unsigned_psbt.clone(),
-            vec![],
+            sign_contract(request.contract, offerer_key.into()).unwrap(),
+            wallet_signed(request.funding.psbt, &fixture.offerer_descriptor),
         )
         .unwrap();
+        assert_eq!(signed.contract_id, contract_id);
+        let sign = signed.sign;
+        verify_contract(offer.clone(), accept.clone(), sign.clone()).unwrap();
+
+        let request = finalize_request(offer.clone(), accept.clone(), sign.clone()).unwrap();
+        let funding_transaction =
+            complete_finalize(offer.clone(), accept.clone(), sign.clone(), request.psbt).unwrap();
 
         let key_sign = sign_accept(
             offer.clone(),
@@ -1032,34 +472,75 @@ mod tests {
             signers(fixture.acceptor_keys.clone(), None),
         )
         .unwrap();
-        assert_eq!(funding_transaction, key_funding_transaction);
-        assert_eq!(
-            sign_message(&sign).contract_id,
-            sign_message(&key_sign).contract_id
-        );
-        assert_eq!(
-            sign_message(&sign).refund_signature,
-            sign_message(&key_sign).refund_signature
-        );
+        assert_eq!(funding_transaction, key_funding_transaction.into());
+        let (external, internal) = (sign.decode().unwrap(), key_sign.decode().unwrap());
+        assert_eq!(external.contract_id, internal.contract_id);
+        assert_eq!(external.refund_signature, internal.refund_signature);
 
-        // The contract settles from the externally made adaptor signatures.
-        contract_cet_transaction(offer, accept, sign, vec![attestation_ref("up")]).unwrap();
+        settled_cet(offer, accept, sign, vec![attestation_ref("up")]).unwrap();
     }
 
-    /// DDK's peer signs a contract funded by both wallets. Finalization must
-    /// accept its PSBT encoding, including the empty scriptSig of a wrapped
-    /// SegWit input, and attach the accepting wallet's witness at its serial id.
+    /// A numeric contract signs through the same calls as an enum one, with a
+    /// CET named by every adaptor point that settles to it, and settles on the
+    /// attested value.
     #[test]
-    fn finalization_accepts_ddk_wallet_psbts_and_rejects_invalid_ones() {
-        use crate::contract::encode_msg;
-        use crate::signer::DescriptorWallet;
+    fn a_numeric_contract_signs_and_settles() {
+        let fixture = single_funded_offer_of(numeric_contract_info());
+        let offer = fixture.offer.clone();
+        let request = accept_request(offer.clone(), fixture.accept_params.party.clone()).unwrap();
+        assert!(request
+            .contract
+            .adaptor_points
+            .iter()
+            .all(|point| (point.cet_index as usize) < request.contract.cets.len()));
+
+        let accept = accept_offer(
+            offer.clone(),
+            fixture.accept_params,
+            signers(fixture.acceptor_keys.clone(), None),
+        )
+        .unwrap()
+        .accept;
+        let sign = sign_accept(
+            offer.clone(),
+            accept.clone(),
+            signers(fixture.offerer_keys, Some(&fixture.offerer_descriptor)),
+        )
+        .unwrap()
+        .sign;
+        finalize_sign(
+            offer.clone(),
+            accept.clone(),
+            sign.clone(),
+            signers(fixture.acceptor_keys, None),
+        )
+        .unwrap();
+
+        let settle = |value| {
+            settled_cet(
+                offer.clone(),
+                accept.clone(),
+                sign.clone(),
+                vec![numeric_attestation_ref(value)],
+            )
+            .unwrap()
+        };
+        assert_eq!(settle(15).output.len(), 1, "the offerer takes everything");
+        assert_eq!(settle(7).output.len(), 2, "the payout is split");
+    }
+
+    /// The peer's sign message comes from DDK, both wallets fund the contract,
+    /// and completion attaches the accepting wallet's witness at its serial id,
+    /// for a native and a wrapped SegWit coin.
+    #[test]
+    fn finalization_accepts_wallet_psbts_and_rejects_invalid_ones() {
         use bitcoin::bip32::{DerivationPath, Xpriv};
-        use bitcoin::{Amount, Network, ScriptBuf};
+        use bitcoin::Network;
         use std::str::FromStr;
 
         for wrapped in [false, true] {
             let fixture = single_funded_offer();
-            let mut offer: OfferDlc = decode_msg(&fixture.offer, "offer").unwrap();
+            let mut offer = fixture.offer.decode().unwrap();
             offer.offer_collateral = Amount::from_sat(50_000);
             let wallet = Xpriv::new_master(Network::Regtest, &[8; 64]).unwrap();
             let wallet_key = wallet
@@ -1068,7 +549,7 @@ mod tests {
                 .to_priv()
                 .public_key(&Secp256k1::new());
             let program = ScriptBuf::new_p2wpkh(&wallet_key.wpubkey_hash().unwrap());
-            let mut previous: Transaction =
+            let mut previous: bitcoin::Transaction =
                 bitcoin::consensus::deserialize(&offer.funding_inputs[0].prev_tx).unwrap();
             previous.output[0].script_pubkey = if wrapped {
                 program.to_p2sh()
@@ -1085,31 +566,22 @@ mod tests {
             )
             .unwrap();
             let mut params = fixture.accept_params;
-            params.party.funding_inputs = vec![encode_msg(&input)];
-            let offer_bytes = encode_msg(&offer);
-            let accepted = crate::contract::accept_offer(
-                offer_bytes.clone(),
+            params.party.funding_inputs = vec![input.into()];
+            let accepted = accept_offer(
+                offer.clone().into(),
                 params,
                 signers(fixture.acceptor_keys, None),
             )
             .unwrap();
-            let accept: AcceptDlc = decode_msg(&accepted.accept, "accept").unwrap();
-            let offer_psbt = offerer_signed_funding_psbt(
-                &offer_bytes,
-                &accepted.accept,
-                &fixture.offerer_descriptor,
-            );
-            // Produce the peer's message through DDK, independently of FFI's
-            // offer-side completion, whose PSBT handling is a separate path.
-            let peer_sign = ddk_contract::sign_accept(
+            let accept = accepted.accept.decode().unwrap();
+            // Produce the peer's message through DDK, independently of the FFI.
+            let sign = ddk_contract::sign_accept(
                 &offer,
                 &accept,
-                &fixture
-                    .offerer_keys
-                    .inner
-                    .funding_secret_key(offer.temporary_contract_id)
+                &contract_key(&fixture.offerer_keys, &offer.temporary_contract_id),
+                &wallet_signed(accepted.funding_psbt.clone(), &fixture.offerer_descriptor)
+                    .decode()
                     .unwrap(),
-                &Psbt::deserialize(&offer_psbt).unwrap(),
             )
             .unwrap()
             .sign;
@@ -1118,199 +590,197 @@ mod tests {
             } else {
                 format!("wpkh({wallet}/0/*)")
             };
-            let signed = futures::executor::block_on(
-                DescriptorWallet::new(descriptor, 1000)
-                    .unwrap()
-                    .sign_funding_psbt(accepted.funding_psbt),
-            )
-            .unwrap();
-            let psbt = Psbt::deserialize(&signed).unwrap();
-            let finalize = |psbt: &Psbt| {
-                finalize_sign_with_signatures(
-                    offer_bytes.clone(),
-                    accepted.accept.clone(),
-                    encode_msg(&peer_sign),
-                    psbt.serialize(),
-                    vec![],
+            let psbt = wallet_signed(accepted.funding_psbt, &descriptor)
+                .decode()
+                .unwrap();
+            let finalize = |psbt: bitcoin::Psbt| {
+                complete_finalize(
+                    offer.clone().into(),
+                    accept.clone().into(),
+                    sign.clone().into(),
+                    psbt.into(),
                 )
             };
-            let expected = ddk_contract::finalize_sign(&offer, &accept, &peer_sign, &psbt).unwrap();
+            let expected = ddk_contract::finalize_sign(&offer, &accept, &sign, &psbt).unwrap();
             assert_eq!(
-                finalize(&psbt).unwrap(),
-                bitcoin::consensus::serialize(&expected),
+                finalize(psbt.clone()).unwrap(),
+                expected.into(),
                 "wrapped SegWit: {wrapped}"
             );
             let mut mutated = psbt.clone();
             mutated.unsigned_tx.output[0].value += Amount::from_sat(1);
             assert!(matches!(
-                finalize(&mutated),
+                finalize(mutated),
                 Err(ContractError::PsbtMismatch { .. })
             ));
             let mut missing = psbt;
             missing.inputs[0].final_script_witness = None;
             assert!(matches!(
-                finalize(&missing),
+                finalize(missing),
                 Err(ContractError::MissingFinalizedInput { input_index: 0 })
             ));
         }
     }
 
-    /// A splice signed externally by both parties — each signer's half of the
-    /// previous contract's 2-of-2 taken from the request's funding PSBT — is
-    /// byte-for-byte the funding transaction the key-based path builds.
+    /// The offering party's coin can be wrapped SegWit too: its PSBT carries an
+    /// empty scriptSig, which must not read as a different transaction.
+    #[test]
+    fn a_wrapped_segwit_coin_funds_the_offer() {
+        use bitcoin::bip32::{DerivationPath, Xpriv};
+        use std::str::FromStr;
+        let fixture = single_funded_offer();
+        let mut offer = fixture.offer.decode().unwrap();
+        let wallet = Xpriv::new_master(bitcoin::Network::Regtest, &[8; 64]).unwrap();
+        let program = ScriptBuf::new_p2wpkh(
+            &wallet
+                .derive_priv(&Secp256k1::new(), &DerivationPath::from_str("0/0").unwrap())
+                .unwrap()
+                .to_priv()
+                .public_key(&Secp256k1::new())
+                .wpubkey_hash()
+                .unwrap(),
+        );
+        let mut previous: bitcoin::Transaction =
+            bitcoin::consensus::deserialize(&offer.funding_inputs[0].prev_tx).unwrap();
+        previous.output[0].script_pubkey = program.to_p2sh();
+        offer.funding_inputs =
+            vec![
+                ddk_contract::funding_input(&previous, 0, Some(100), u32::MAX, 108, program)
+                    .unwrap(),
+            ];
+        let offer = OfferMessage::from(offer);
+        let accept = accept_offer(
+            offer.clone(),
+            fixture.accept_params,
+            signers(fixture.acceptor_keys.clone(), None),
+        )
+        .unwrap()
+        .accept;
+        let descriptor = format!("sh(wpkh({wallet}/0/*))");
+        let sign = sign_accept(
+            offer.clone(),
+            accept.clone(),
+            signers(fixture.offerer_keys, Some(&descriptor)),
+        )
+        .unwrap()
+        .sign;
+        finalize_sign(offer, accept, sign, signers(fixture.acceptor_keys, None)).unwrap();
+    }
+
+    /// A splice signed externally by both parties, each leaving its half of the
+    /// previous contract's 2-of-2 on the funding PSBT, is the funding
+    /// transaction the key-based path builds. Signing the accepting half at
+    /// accept or at finalize makes no difference.
     #[test]
     fn an_external_signer_reproduces_the_key_based_splice() {
         let splice = splice_fixture();
-        let offer: OfferDlc = decode_msg(&splice.offer_b, "offer").unwrap();
-        let input = &offer.funding_inputs[0];
-        let dlc_input = input.dlc_input.as_ref().unwrap();
-        let prior_temp_id = to_array_32(&splice.prior_temp_id, "id").unwrap();
-        let prior_key = |keys: &ContractKeyProvider, pubkey| {
-            keys.inner
-                .dlc_input_signing_key(prior_temp_id, pubkey, input.input_serial_id)
-                .unwrap()
-                .prior_funding_secret_key
-        };
-        let offerer = RequestSigner {
-            dlc_input_key: Some(prior_key(
-                &splice.offerer_keys,
-                &dlc_input.local_fund_pubkey,
-            )),
-            ..RequestSigner::for_contract(&splice.offerer_keys, &offer.temporary_contract_id)
-        };
-        let acceptor = RequestSigner {
-            dlc_input_key: Some(prior_key(
-                &splice.acceptor_keys,
-                &dlc_input.remote_fund_pubkey,
-            )),
-            ..RequestSigner::for_contract(&splice.acceptor_keys, &offer.temporary_contract_id)
-        };
+        let (offer, params) = (splice.offer_b.clone(), splice.accept_params_b.clone());
+        let temp_id = offer.decode().unwrap().temporary_contract_id;
+        let offerer_key = contract_key(&splice.offerer_keys, &temp_id);
+        let acceptor_key = contract_key(&splice.acceptor_keys, &temp_id);
+        let offerer_prior = contract_key(&splice.offerer_keys, &splice.prior_temp_id);
+        let acceptor_prior = contract_key(&splice.acceptor_keys, &splice.prior_temp_id);
 
-        // The accept request already lists the acceptor's splice halves; this
-        // signer waits for the offerer's sign message and asks again.
-        let prepared_accept =
-            prepare_accept_offer(splice.offer_b.clone(), splice.accept_params_b.clone()).unwrap();
-        let accept_request = &prepared_accept.request;
-        assert_eq!(
-            accept_request
-                .splice
-                .dlc_inputs
-                .iter()
-                .map(|input| input.input_index)
-                .collect::<Vec<_>>(),
-            vec![0]
-        );
-        let (accept_signatures, _) = acceptor.sign(accept_request);
-        let accept = complete_accept_offer(prepared_accept.context, accept_signatures)
-            .unwrap()
-            .accept;
-        assert_eq!(accept, splice.accept_b);
-
-        let unsigned_psbt = create_funding_psbt(splice.offer_b.clone(), accept.clone()).unwrap();
-        let sign_request = prepare_sign_accept(splice.offer_b.clone(), accept.clone())
-            .unwrap()
-            .request;
-        let (signatures, offerer_halves) = offerer.sign(&sign_request);
-        let sign = complete_sign_accept(
-            SigningContext {
-                offer: splice.offer_b.clone(),
-                accept: accept.clone(),
-            },
-            SigningResponse {
-                contract: signatures,
-                signed_funding_psbt: unsigned_psbt.clone(),
-                dlc_input_signatures: offerer_halves,
-            },
-        )
-        .unwrap()
-        .sign;
-        let finalize_request =
-            prepare_finalize_sign(splice.offer_b.clone(), accept.clone(), sign.clone()).unwrap();
-        assert_eq!(
-            finalize_request
-                .dlc_inputs
-                .iter()
-                .map(|input| &input.key)
-                .collect::<Vec<_>>(),
-            accept_request
-                .splice
-                .dlc_inputs
-                .iter()
-                .map(|input| &input.key)
-                .collect::<Vec<_>>()
-        );
-        let acceptor_halves = acceptor.sign_splice(&finalize_request);
-        let funding_transaction = finalize_sign_with_signatures(
-            splice.offer_b.clone(),
-            accept,
-            sign,
-            unsigned_psbt.clone(),
-            acceptor_halves,
+        let request = accept_request(offer.clone(), params.party).unwrap();
+        let [input] = request.funding.splice_inputs.as_slice() else {
+            panic!("one splice input");
+        };
+        assert_eq!(input.input_index, 0);
+        assert_eq!(input.key.temporary_contract_id, splice.prior_temp_id);
+        assert_eq!(input.key.contract_id, splice.prior_contract_id);
+        let signatures = sign_contract(request.contract, acceptor_key.into()).unwrap();
+        let signed_at_accept = complete_accept(
+            offer.clone(),
+            request.party,
+            signatures,
+            sign_splice(&request.funding, &acceptor_prior),
         )
         .unwrap();
+        let accept = signed_at_accept.accept;
+        assert_eq!(accept, splice.accept_b);
 
-        let key_sign = sign_accept(
-            splice.offer_b.clone(),
-            splice.accept_b.clone(),
-            signers(splice.offerer_keys.clone(), None),
+        let request = sign_request(offer.clone(), accept.clone()).unwrap();
+        let sign = complete_sign(
+            offer.clone(),
+            accept.clone(),
+            sign_contract(request.contract, offerer_key.into()).unwrap(),
+            sign_splice(&request.funding, &offerer_prior),
         )
         .unwrap()
         .sign;
-        let key_funding_transaction = finalize_sign(
-            splice.offer_b,
-            splice.accept_b,
+
+        let request = finalize_request(offer.clone(), accept.clone(), sign.clone()).unwrap();
+        let signed_at_finalize = sign_splice(&request, &acceptor_prior);
+        let key_sign = sign_accept(
+            offer.clone(),
+            accept.clone(),
+            signers(splice.offerer_keys, None),
+        )
+        .unwrap()
+        .sign;
+        let expected = finalize_sign(
+            offer.clone(),
+            accept.clone(),
             key_sign,
             signers(splice.acceptor_keys, None),
         )
         .unwrap();
-        assert_eq!(funding_transaction, key_funding_transaction);
+        for psbt in [signed_at_accept.funding_psbt, signed_at_finalize] {
+            assert_eq!(
+                complete_finalize(offer.clone(), accept.clone(), sign.clone(), psbt)
+                    .unwrap()
+                    .decode()
+                    .unwrap(),
+                expected
+            );
+        }
     }
 
     /// Every returned signature is checked before anything is built from it.
     #[test]
     fn signatures_from_the_wrong_key_are_rejected() {
         let fixture = single_funded_offer();
-        let stranger = RequestSigner::for_contract(&fixture.offerer_keys, &[0x42; 32]);
-        let request = prepare_accept_offer(fixture.offer.clone(), fixture.accept_params.clone())
-            .unwrap()
-            .request;
-        let (signatures, _) = stranger.sign(&request);
-        let result = complete_accept_offer(
-            prepare_accept_offer(fixture.offer, fixture.accept_params)
-                .unwrap()
-                .context,
-            signatures,
-        );
-        assert!(matches!(result, Err(ContractError::InvalidAccept { .. })));
-
-        // A splice half from a key that is not the input's.
-        let splice = splice_fixture();
-        let offer: OfferDlc = decode_msg(&splice.offer_b, "offer").unwrap();
-        let unsigned_psbt =
-            create_funding_psbt(splice.offer_b.clone(), splice.accept_b.clone()).unwrap();
-        let offerer = RequestSigner {
-            dlc_input_key: Some(SecretKey::from_slice(&[7; 32]).unwrap()),
-            ..RequestSigner::for_contract(&splice.offerer_keys, &offer.temporary_contract_id)
-        };
-        let (signatures, halves) = offerer.sign(
-            &prepare_sign_accept(splice.offer_b.clone(), splice.accept_b.clone())
-                .unwrap()
-                .request,
-        );
-        let result = complete_sign_accept(
-            SigningContext {
-                offer: splice.offer_b,
-                accept: splice.accept_b,
-            },
-            SigningResponse {
-                contract: signatures,
-                signed_funding_psbt: unsigned_psbt,
-                dlc_input_signatures: halves,
-            },
+        let stranger = SecretKey::from_slice(&[7; 32]).unwrap();
+        let request = accept_request(fixture.offer.clone(), fixture.accept_params.party).unwrap();
+        let result = complete_accept(
+            fixture.offer,
+            request.party,
+            sign_contract(request.contract, stranger.into()).unwrap(),
+            request.funding.psbt,
         );
         assert!(matches!(
             result,
-            Err(ContractError::InvalidFundingInput { message }) if message.contains("invalid signature for DLC input 0")
+            Err(ContractError::InvalidSignature { .. })
+        ));
+
+        // A splice half made by another key, filed under the right one.
+        let splice = splice_fixture();
+        let offerer_key = contract_key(
+            &splice.offerer_keys,
+            &splice.offer_b.decode().unwrap().temporary_contract_id,
+        );
+        let request = sign_request(splice.offer_b.clone(), splice.accept_b.clone()).unwrap();
+        let mut psbt = sign_splice(&request.funding, &stranger).decode().unwrap();
+        let (_, signature) = psbt.inputs[0].partial_sigs.pop_first().unwrap();
+        psbt.inputs[0].partial_sigs.insert(
+            bitcoin::PublicKey::new(
+                request.funding.splice_inputs[0]
+                    .key
+                    .funding_pubkey
+                    .decode()
+                    .unwrap(),
+            ),
+            signature,
+        );
+        let result = complete_sign(
+            splice.offer_b,
+            splice.accept_b,
+            sign_contract(request.contract, offerer_key.into()).unwrap(),
+            psbt.into(),
+        );
+        assert!(matches!(
+            result,
+            Err(ContractError::InvalidSignature { .. })
         ));
     }
 
@@ -1321,56 +791,81 @@ mod tests {
             fn get_signer(
                 &self,
                 _: ContractKeyRequest,
-            ) -> Result<std::sync::Arc<dyn crate::signer::ContractSigner>, ContractError>
-            {
+            ) -> Result<Arc<dyn ContractSigner>, ContractError> {
                 panic!("an invalid peer message must be rejected before key lookup")
             }
         }
         let splice = splice_fixture();
-        let signed = sign_accept(
+        let valid = sign_accept(
             splice.offer_b.clone(),
             splice.accept_b.clone(),
             signers(splice.offerer_keys, None),
         )
-        .unwrap();
-        let valid: SignDlc = decode_msg(&signed.sign, "sign").unwrap();
+        .unwrap()
+        .sign;
+        let valid = valid.decode().unwrap();
         let mut wrong_id = valid.clone();
         wrong_id.contract_id[0] ^= 1;
         let mut wrong_half = valid;
         wrong_half.funding_signatures.funding_signatures[0].witness_elements[0].witness = vec![0];
-        for invalid in [wrong_id, wrong_half] {
-            let request = prepare_finalize_sign(
+        for invalid in [wrong_id, wrong_half].map(SignMessage::from) {
+            let request = finalize_request(
                 splice.offer_b.clone(),
                 splice.accept_b.clone(),
-                crate::contract::encode_msg(&invalid),
+                invalid.clone(),
             );
             assert!(matches!(request, Err(ContractError::InvalidSign { .. })));
             let result = finalize_sign(
                 splice.offer_b.clone(),
                 splice.accept_b.clone(),
-                crate::contract::encode_msg(&invalid),
-                signers(std::sync::Arc::new(MustNotSign), None),
+                invalid,
+                signers(Arc::new(MustNotSign), None),
             );
             assert!(matches!(result, Err(ContractError::InvalidSign { .. })));
         }
     }
 
-    /// Omitted serial ids are generated once and survive persisted preparation.
+    /// Omitted serial ids are drawn once, by the request. Completing with the
+    /// party it returned builds the contract that was signed; completing with
+    /// the party it was given, whose ids would be drawn again, is refused.
     #[test]
-    fn prepared_accept_retains_generated_serial_ids() {
+    fn an_accept_completes_from_the_party_its_request_returned() {
         let fixture = single_funded_offer();
-        let mut params = fixture.accept_params;
-        params.party.change_serial_id = None;
-        params.party.payout_serial_id = None;
-        let prepared = prepare_accept_offer(fixture.offer.clone(), params).unwrap();
-        let signer = RequestSigner::for_contract(&fixture.acceptor_keys, &fixture.offer_temp_id);
-        let unsigned: AcceptDlc = decode_msg(&prepared.context.accept, "prepared accept").unwrap();
-        let (signatures, _) = signer.sign(&prepared.request);
-        let accepted = complete_accept_offer(prepared.context, signatures).unwrap();
-        let completed: AcceptDlc = decode_msg(&accepted.accept, "accept").unwrap();
-        assert_eq!(unsigned.payout_serial_id, completed.payout_serial_id);
-        assert_eq!(unsigned.change_serial_id, completed.change_serial_id);
-        assert_eq!(prepared.request.splice.funding_psbt, accepted.funding_psbt);
+        let AcceptOfferParams { mut party, .. } = fixture.accept_params;
+        party.change_serial_id = None;
+        party.payout_serial_id = None;
+        let key = contract_key(&fixture.acceptor_keys, &fixture.offer_temp_id);
+        let request = accept_request(fixture.offer.clone(), party.clone()).unwrap();
+        let signatures = sign_contract(request.contract, key.into()).unwrap();
+
+        let incomplete = complete_accept(
+            fixture.offer.clone(),
+            party,
+            signatures.clone(),
+            request.funding.psbt.clone(),
+        );
+        assert!(matches!(
+            incomplete,
+            Err(ContractError::InvalidArgument { .. })
+        ));
+
+        let accepted = complete_accept(
+            fixture.offer.clone(),
+            request.party.clone(),
+            signatures,
+            request.funding.psbt.clone(),
+        )
+        .unwrap();
+        let accept = accepted.accept.decode().unwrap();
+        assert_eq!(
+            Some(accept.payout_serial_id),
+            request.party.payout_serial_id
+        );
+        assert_eq!(
+            Some(accept.change_serial_id),
+            request.party.change_serial_id
+        );
+        assert_eq!(request.funding.psbt, accepted.funding_psbt);
         validate_accept(fixture.offer, accepted.accept).unwrap();
     }
 }

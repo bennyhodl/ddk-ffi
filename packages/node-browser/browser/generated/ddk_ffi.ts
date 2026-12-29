@@ -16,6 +16,7 @@ import {
 } from './ddk_ffi-ffi.js'
 import {
   type FfiConverter,
+  type RustBufferAllocator,
   type UniffiByteArray,
   type UniffiGcObject,
   type UniffiHandle,
@@ -26,7 +27,6 @@ import {
   Cursor,
   FfiConverterArray,
   FfiConverterBool,
-  FfiConverterInt32,
   FfiConverterObject,
   FfiConverterObjectWithCallbacks,
   FfiConverterOptional,
@@ -52,6 +52,7 @@ import {
   uniffiTypeNameSymbol,
   variantOrdinalSymbol,
 } from '@ubjs/core'
+import { Psbt as BitcoinPsbt, Transaction as BitcoinTransaction } from 'bitcoinjs-lib'
 const uniffiCaller = new UniffiRustCaller(() => ({ code: 0 }))
 
 const uniffiIsDebug =
@@ -64,12 +65,11 @@ const uniffiIsDebug =
 // Public interface members begin here.
 
 /**
- * Accept an offer. The accepting party signs nothing with its wallet yet;
- * its wallet inputs are signed in [`finalize_sign`], once the offerer has
- * signed.
+ * Accept an offer. The accepting party's wallet signs nothing yet: its inputs
+ * are signed in [`finalize_sign`], once the offering party has signed.
  */
 export function acceptOffer(
-  offer: Uint8Array,
+  offer: OfferMessage,
   params: AcceptOfferParams,
   signers: SignersLike,
 ): AcceptResult /*throws*/ {
@@ -77,7 +77,7 @@ export function acceptOffer(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_accept_offer(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
         FfiConverterTypeAcceptOfferParams.lower(params, nativeModule().rustbuffer_alloc),
         FfiConverterTypeSigners.lower(signers, nativeModule().rustbuffer_alloc),
         callStatus,
@@ -87,6 +87,75 @@ export function acceptOffer(
   )
   try {
     return FfiConverterTypeAcceptResult.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * Says what the accepting party signs to accept an offer.
+ *
+ * Checks the offer's structure but not its timeouts or the caller's clock:
+ * call `validate_offer` first.
+ */
+export function acceptRequest(offer: OfferMessage, party: ContractPartyParams): AcceptRequest /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_accept_request(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeContractPartyParams.lower(party, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterTypeAcceptRequest.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * Builds a contract's transactions from each party's coins and scripts. With
+ * messages at hand, use `contract_transactions` instead.
+ */
+export function buildDlcTransactions(params: BuildDlcTransactionsParams): DlcTransactions /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_build_dlc_transactions(
+        FfiConverterTypeBuildDlcTransactionsParams.lower(params, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterTypeDlcTransactions.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * The adaptor point of every CET adaptor signature a contract needs, in
+ * signature order. The offer alone fixes them.
+ */
+export function cetAdaptorPoints(offer: OfferMessage): Array<AdaptorPoint> /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_cet_adaptor_points(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterSequenceTypeAdaptorPoint.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
@@ -115,15 +184,26 @@ export function chainHashFromNetwork(network: string): Uint8Array /*throws*/ {
 }
 
 /**
- * Verify externally produced signatures and finish the prepared accept.
+ * Verifies the accepting party's signatures and builds the accept message.
+ *
+ * `party` is the one [`accept_request`] returned. `funding_psbt` is the
+ * request's, with whatever funding inputs the signer signed; keep the result's
+ * `funding_psbt` to finalize from it.
  */
-export function completeAcceptOffer(context: SigningContext, signatures: ContractSignatures): AcceptResult /*throws*/ {
+export function completeAccept(
+  offer: OfferMessage,
+  party: ContractPartyParams,
+  signatures: ContractSignatures,
+  fundingPsbt: Psbt,
+): AcceptResult /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_complete_accept_offer(
-        FfiConverterTypeSigningContext.lower(context, nativeModule().rustbuffer_alloc),
+      return nativeModule().uniffi_ddk_ffi_fn_func_complete_accept(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeContractPartyParams.lower(party, nativeModule().rustbuffer_alloc),
         FfiConverterTypeContractSignatures.lower(signatures, nativeModule().rustbuffer_alloc),
+        FfiConverterTypePsbt.lower(fundingPsbt, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -137,16 +217,53 @@ export function completeAcceptOffer(context: SigningContext, signatures: Contrac
 }
 
 /**
- * Complete SignDlc from the prepared context and signatures. Wallet inputs
- * must have finalized witnesses; splice halves are verified and assembled here.
+ * Verifies the accepting party's funding signatures and completes the funding
+ * transaction, ready to broadcast. With nothing for this party to sign, pass
+ * the request's PSBT back as it is.
  */
-export function completeSignAccept(context: SigningContext, signatures: SigningResponse): SignResult /*throws*/ {
+export function completeFinalize(
+  offer: OfferMessage,
+  accept: AcceptMessage,
+  sign: SignMessage,
+  fundingPsbt: Psbt,
+): Transaction /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_complete_sign_accept(
-        FfiConverterTypeSigningContext.lower(context, nativeModule().rustbuffer_alloc),
-        FfiConverterTypeSigningResponse.lower(signatures, nativeModule().rustbuffer_alloc),
+      return nativeModule().uniffi_ddk_ffi_fn_func_complete_finalize(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSignMessage.lower(sign, nativeModule().rustbuffer_alloc),
+        FfiConverterTypePsbt.lower(fundingPsbt, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterTypeTransaction.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * Verifies the offering party's signatures and builds the sign message.
+ */
+export function completeSign(
+  offer: OfferMessage,
+  accept: AcceptMessage,
+  signatures: ContractSignatures,
+  fundingPsbt: Psbt,
+): SignResult /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_complete_sign(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeContractSignatures.lower(signatures, nativeModule().rustbuffer_alloc),
+        FfiConverterTypePsbt.lower(fundingPsbt, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -160,16 +277,15 @@ export function completeSignAccept(context: SigningContext, signatures: SigningR
 }
 
 /**
- * The 32-byte contract id derived from the offer and accept messages — the
- * stable id of the funded contract. Use it to key stored contracts.
+ * The 32-byte contract id an offer and accept produce.
  */
-export function computeContractId(offer: Uint8Array, accept: Uint8Array): Uint8Array /*throws*/ {
+export function computeContractId(offer: OfferMessage, accept: AcceptMessage): Uint8Array /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_compute_contract_id(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -183,53 +299,19 @@ export function computeContractId(offer: Uint8Array, accept: Uint8Array): Uint8A
 }
 
 /**
- * The signed CET the attestations select, consensus serialized and ready to
- * broadcast. Validates the attestations against the contract's announcements
- * and both parties' adaptor signatures against their funding keys; either
- * party builds the same transaction. Rebuilds a contract created before
- * ddk-dlc 2.0.0-rc.4 using the sign message.
- */
-export function contractCetTransaction(
-  offer: Uint8Array,
-  accept: Uint8Array,
-  sign: Uint8Array,
-  attestations: Array<OracleAttestationRef>,
-): Uint8Array /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_contract_cet_transaction(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(sign, nativeModule().rustbuffer_alloc),
-        FfiConverterSequenceTypeOracleAttestationRef.lower(attestations, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterUint8Array.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Derives the offer/accept payouts for every outcome of a contract from its
- * wire-encoded `ContractInfo`, for building a payout table to show users.
+ * Derives both parties' payouts for every outcome of a contract.
  *
  * Handles both enum contracts (each row a labeled outcome) and numeric-outcome
  * contracts (each row an inclusive outcome range that shares a single payout,
  * as determined by the payout function and rounding intervals). Disjoint
  * contracts contribute the rows of each of their sub-contracts.
  */
-export function contractInfoPayouts(contractInfo: Uint8Array): ContractPayouts /*throws*/ {
+export function contractInfoPayouts(contractInfo: ContractInfo): ContractPayouts /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_contract_info_payouts(
-        FfiConverterUint8Array.lower(contractInfo, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeContractInfo.lower(contractInfo, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -243,36 +325,42 @@ export function contractInfoPayouts(contractInfo: Uint8Array): ContractPayouts /
 }
 
 /**
- * The signed refund, consensus serialized and ready to broadcast once its
- * locktime passes, from the refund signatures in the accept and sign messages.
+ * Rebuilds a contract's transactions without checking its signatures.
+ *
+ * Pass `sign` for any contract that has one: a contract made before ddk
+ * 2.0.0-rc.4 was priced under an older fee rule, and only the contract id in
+ * its sign message says so.
  */
-export function contractRefundTransaction(
-  offer: Uint8Array,
-  accept: Uint8Array,
-  sign: Uint8Array,
-): Uint8Array /*throws*/ {
+export function contractTransactions(
+  offer: OfferMessage,
+  accept: AcceptMessage,
+  sign: SignMessage | undefined = undefined,
+): DlcTransactions /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_contract_refund_transaction(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(sign, nativeModule().rustbuffer_alloc),
+      return nativeModule().uniffi_ddk_ffi_fn_func_contract_transactions(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterOptionalTypeSignMessage.lower(sign, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterUint8Array.lift(__rb)
+    return FfiConverterTypeDlcTransactions.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
+/**
+ * The 64-byte BIP39 seed of an English mnemonic.
+ */
 export function convertMnemonicToSeed(mnemonic: string, passphrase: string | undefined): Uint8Array /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_convert_mnemonic_to_seed(
         FfiConverterString.lower(mnemonic, nativeModule().rustbuffer_alloc),
@@ -290,187 +378,27 @@ export function convertMnemonicToSeed(mnemonic: string, passphrase: string | und
 }
 
 /**
- * Create a single CET
- */
-export function createCet(
-  localOutput: TxOutput,
-  localPayoutSerialId: bigint,
-  remoteOutput: TxOutput,
-  remotePayoutSerialId: bigint,
-  fundTxId: string,
-  fundVout: number,
-  lockTime: number,
-): Transaction /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_cet(
-        FfiConverterTypeTxOutput.lower(localOutput, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(localPayoutSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterTypeTxOutput.lower(remoteOutput, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(remotePayoutSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterString.lower(fundTxId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(fundVout, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(lockTime, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeTransaction.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-export function createCetAdaptorPointsFromOracleInfo(
-  oracleInfo: Array<OracleInfo>,
-  msgs: Array<Array<Array<Uint8Array>>>,
-): Array<Uint8Array> /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_cet_adaptor_points_from_oracle_info(
-        FfiConverterSequenceTypeOracleInfo.lower(oracleInfo, nativeModule().rustbuffer_alloc),
-        FfiConverterSequenceSequenceSequenceBytes.lower(msgs, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterSequenceBytes.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-export function createCetAdaptorSigsFromOracleInfo(
-  cets: Array<Transaction>,
-  oracleInfo: Array<OracleInfo>,
-  fundingSecretKey: Uint8Array,
-  fundingScriptPubkey: Uint8Array,
-  fundOutputValue: bigint,
-  msgs: Array<Array<Array<Uint8Array>>>,
-): Array<AdaptorSignature> /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_cet_adaptor_sigs_from_oracle_info(
-        FfiConverterSequenceTypeTransaction.lower(cets, nativeModule().rustbuffer_alloc),
-        FfiConverterSequenceTypeOracleInfo.lower(oracleInfo, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(fundingSecretKey, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(fundOutputValue, nativeModule().rustbuffer_alloc),
-        FfiConverterSequenceSequenceSequenceBytes.lower(msgs, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterSequenceTypeAdaptorSignature.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Create adaptor signatures from pre-computed adaptor points.
- */
-export function createCetAdaptorSigsFromPoints(
-  cets: Array<Transaction>,
-  adaptorPoints: Array<Uint8Array>,
-  fundingSecretKey: Uint8Array,
-  fundingScriptPubkey: Uint8Array,
-  fundOutputValue: bigint,
-): Array<AdaptorSignature> /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_cet_adaptor_sigs_from_points(
-        FfiConverterSequenceTypeTransaction.lower(cets, nativeModule().rustbuffer_alloc),
-        FfiConverterSequenceBytes.lower(adaptorPoints, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(fundingSecretKey, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(fundOutputValue, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterSequenceTypeAdaptorSignature.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Create multiple CETs
- */
-export function createCets(
-  fundTxId: string,
-  fundVout: number,
-  localFinalScriptPubkey: Uint8Array,
-  remoteFinalScriptPubkey: Uint8Array,
-  outcomes: Array<Payout>,
-  lockTime: number,
-  localSerialId: bigint,
-  remoteSerialId: bigint,
-): Array<Transaction> /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_cets(
-        FfiConverterString.lower(fundTxId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(fundVout, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(localFinalScriptPubkey, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(remoteFinalScriptPubkey, nativeModule().rustbuffer_alloc),
-        FfiConverterSequenceTypePayout.lower(outcomes, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(lockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(localSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(remoteSerialId, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterSequenceTypeTransaction.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Rebuilds the splice `FundingInput` (wire-encoded) that spends a previous
- * contract's 2-of-2 funding output, from that contract's offer, accept and
- * sign messages. The sign message selects the fee rule, so a contract created
- * before ddk-dlc 2.0.0-rc.4 can be spliced too.
+ * Builds the funding input that spends a previous contract's 2-of-2 funding
+ * output, from that contract's messages. An offer that carries one splices
+ * that contract; only the offering party contributes splice inputs.
  *
- * A splice is an ordinary offer whose funding inputs include this one: place
- * it in the offering party's `funding_inputs` (only the offering party
- * contributes splice inputs). `local_party` is the side the new offering party
- * was on in the previous contract. The input carries the previous contract's
- * id, which is how both parties find it again when signing
- * through the signer provider.
+ * `local_party` is the side the new offering party was on in the previous
+ * contract.
  */
 export function createDlcSpliceInput(
-  prevOffer: Uint8Array,
-  prevAccept: Uint8Array,
-  prevSign: Uint8Array,
+  prevOffer: OfferMessage,
+  prevAccept: AcceptMessage,
+  prevSign: SignMessage,
   localParty: Party,
-  inputSerialId: bigint | undefined,
-): Uint8Array /*throws*/ {
+  inputSerialId: bigint | undefined = undefined,
+): FundingInput /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_create_dlc_splice_input(
-        FfiConverterUint8Array.lower(prevOffer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(prevAccept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(prevSign, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(prevOffer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(prevAccept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSignMessage.lower(prevSign, nativeModule().rustbuffer_alloc),
         FfiConverterTypeParty.lower(localParty, nativeModule().rustbuffer_alloc),
         FfiConverterOptionalUInt64.lower(inputSerialId, nativeModule().rustbuffer_alloc),
         callStatus,
@@ -479,101 +407,18 @@ export function createDlcSpliceInput(
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterUint8Array.lift(__rb)
+    return FfiConverterTypeFundingInput.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
 /**
- * Create complete DLC transactions, under the current fee rule.
- */
-export function createDlcTransactions(
-  outcomes: Array<Payout>,
-  localParams: PartyParams,
-  remoteParams: PartyParams,
-  refundLocktime: number,
-  feeRate: bigint,
-  fundLockTime: number,
-  cetLockTime: number,
-  fundOutputSerialId: bigint,
-  contractFlags: number,
-): DlcTransactions /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_dlc_transactions(
-        FfiConverterSequenceTypePayout.lower(outcomes, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(localParams, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(remoteParams, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(refundLocktime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(feeRate, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(fundLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(cetLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(fundOutputSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt8.lower(contractFlags, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeDlcTransactions.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * [`create_dlc_transactions`] under an explicit [`FeeRule`]. Pass
- * [`FeeRule::OwnPayoutOnly`] only to rebuild a contract created before
- * ddk-dlc 2.0.0-rc.4; check the result against its known contract id.
- */
-export function createDlcTransactionsWithFeeRule(
-  outcomes: Array<Payout>,
-  localParams: PartyParams,
-  remoteParams: PartyParams,
-  refundLocktime: number,
-  feeRate: bigint,
-  fundLockTime: number,
-  cetLockTime: number,
-  fundOutputSerialId: bigint,
-  contractFlags: number,
-  feeRule: FeeRule,
-): DlcTransactions /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_dlc_transactions_with_fee_rule(
-        FfiConverterSequenceTypePayout.lower(outcomes, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(localParams, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(remoteParams, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(refundLocktime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(feeRate, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(fundLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(cetLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(fundOutputSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt8.lower(contractFlags, nativeModule().rustbuffer_alloc),
-        FfiConverterTypeFeeRule.lower(feeRule, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeDlcTransactions.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Derive child extended private key from parent extended key
- * Input: 78-byte encoded xpriv, Output: 78-byte encoded xpriv
+ * Derives a child extended private key. Both keys are 78-byte encoded.
  */
 export function createExtkeyFromParentPath(extkey: Uint8Array, path: string): Uint8Array /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_create_extkey_from_parent_path(
         FfiConverterUint8Array.lower(extkey, nativeModule().rustbuffer_alloc),
@@ -591,12 +436,11 @@ export function createExtkeyFromParentPath(extkey: Uint8Array, path: string): Ui
 }
 
 /**
- * Create master extended private key from 64-byte seed
- * Returns 78-byte encoded xpriv
+ * The 78-byte encoded master extended private key of a 64-byte seed.
  */
 export function createExtkeyFromSeed(seed: Uint8Array, network: string): Uint8Array /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_create_extkey_from_seed(
         FfiConverterUint8Array.lower(seed, nativeModule().rustbuffer_alloc),
@@ -614,57 +458,9 @@ export function createExtkeyFromSeed(seed: Uint8Array, network: string): Uint8Ar
 }
 
 /**
- * Create a funding script pubkey for DLC transactions
+ * Creates the offer message to send to the accepting party.
  */
-export function createFundTxLockingScript(
-  localFundPubkey: Uint8Array,
-  remoteFundPubkey: Uint8Array,
-): Uint8Array /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_fund_tx_locking_script(
-        FfiConverterUint8Array.lower(localFundPubkey, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(remoteFundPubkey, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterUint8Array.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Rebuilds the BIP-174 funding PSBT from the offer and accept messages, for
- * a wallet that signs outside the lifecycle calls.
- */
-export function createFundingPsbt(offer: Uint8Array, accept: Uint8Array): Uint8Array /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_funding_psbt(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterUint8Array.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Creates an offer. Returns the wire-encoded `OfferDlc` to send to the accepting party.
- */
-export function createOffer(params: CreateOfferParams): Uint8Array /*throws*/ {
+export function createOffer(params: CreateOfferParams): OfferMessage /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
@@ -676,270 +472,86 @@ export function createOffer(params: CreateOfferParams): Uint8Array /*throws*/ {
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterUint8Array.lift(__rb)
+    return FfiConverterTypeOfferMessage.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
 /**
- * Create a refund transaction
+ * Decrypts an adaptor signature with the oracles' attestation signatures of
+ * the outcome it is encrypted to: every 64-byte Schnorr signature, of every
+ * oracle whose outcome the adaptor point combines.
  */
-export function createRefundTransaction(
-  localFinalScriptPubkey: Uint8Array,
-  remoteFinalScriptPubkey: Uint8Array,
-  localAmount: bigint,
-  remoteAmount: bigint,
-  lockTime: number,
-  fundTxId: string,
-  fundVout: number,
-): Transaction /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_refund_transaction(
-        FfiConverterUint8Array.lower(localFinalScriptPubkey, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(remoteFinalScriptPubkey, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(localAmount, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(remoteAmount, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(lockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterString.lower(fundTxId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(fundVout, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeTransaction.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Create spliced DLC transactions, under the current fee rule.
- */
-export function createSplicedDlcTransactions(
-  outcomes: Array<Payout>,
-  localParams: PartyParams,
-  remoteParams: PartyParams,
-  refundLocktime: number,
-  feeRate: bigint,
-  fundLockTime: number,
-  cetLockTime: number,
-  fundOutputSerialId: bigint,
-  contractFlags: number,
-): DlcTransactions /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_spliced_dlc_transactions(
-        FfiConverterSequenceTypePayout.lower(outcomes, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(localParams, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(remoteParams, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(refundLocktime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(feeRate, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(fundLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(cetLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(fundOutputSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt8.lower(contractFlags, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeDlcTransactions.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * [`create_spliced_dlc_transactions`] under an explicit [`FeeRule`]. Pass
- * [`FeeRule::OwnPayoutOnly`] only to rebuild a contract created before
- * ddk-dlc 2.0.0-rc.4; check the result against its known contract id.
- */
-export function createSplicedDlcTransactionsWithFeeRule(
-  outcomes: Array<Payout>,
-  localParams: PartyParams,
-  remoteParams: PartyParams,
-  refundLocktime: number,
-  feeRate: bigint,
-  fundLockTime: number,
-  cetLockTime: number,
-  fundOutputSerialId: bigint,
-  contractFlags: number,
-  feeRule: FeeRule,
-): DlcTransactions /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_spliced_dlc_transactions_with_fee_rule(
-        FfiConverterSequenceTypePayout.lower(outcomes, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(localParams, nativeModule().rustbuffer_alloc),
-        FfiConverterTypePartyParams.lower(remoteParams, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(refundLocktime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(feeRate, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(fundLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(cetLockTime, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt64.lower(fundOutputSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt8.lower(contractFlags, nativeModule().rustbuffer_alloc),
-        FfiConverterTypeFeeRule.lower(feeRule, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeDlcTransactions.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * DEPRECATED: Use create_extkey_from_seed + create_extkey_from_parent_path instead
- * This function handles both seeds (64 bytes) and xprivs (78 bytes) which is confusing
- */
-export function createXprivFromParentPath(
-  seedOrXpriv: Uint8Array,
-  baseDerivationPath: string,
-  network: string,
-  path: string,
-): Uint8Array /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_create_xpriv_from_parent_path(
-        FfiConverterUint8Array.lower(seedOrXpriv, nativeModule().rustbuffer_alloc),
-        FfiConverterString.lower(baseDerivationPath, nativeModule().rustbuffer_alloc),
-        FfiConverterString.lower(network, nativeModule().rustbuffer_alloc),
-        FfiConverterString.lower(path, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterUint8Array.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * The `max_witness_len` of a DLC (splice) funding input (220), for building a
- * low-level `DlcInputInfo`. [`create_dlc_splice_input`] applies it itself.
- */
-export function dlcInputMaxWitnessLen(): number {
-  return FfiConverterUInt16.lift(
-    uniffiCaller.rustCall(
-      /*caller:*/ (callStatus) => {
-        return nativeModule().uniffi_ddk_ffi_fn_func_dlc_input_max_witness_len(callStatus)
-      },
-      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-    ),
-  )
-}
-
-/**
- * Rebuilds the unsigned funding, CET, and refund transactions from the messages.
- */
-export function dlcTransactionsFromMessages(offer: Uint8Array, accept: Uint8Array): DlcTransactions /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_dlc_transactions_from_messages(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeDlcTransactions.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Rebuilds a signed contract's transactions, to settle or splice it.
- *
- * Unlike [`dlc_transactions_from_messages`], this also rebuilds a contract
- * created before ddk-dlc 2.0.0-rc.4, whose single-funded funding transaction
- * was priced under the old fee rule: the rule is chosen by which rebuild
- * reproduces `sign`'s contract id. `contract_cet_transaction`, `contract_refund_transaction`
- * and `create_dlc_splice_input` rebuild the same way.
- */
-export function dlcTransactionsFromSignedMessages(
-  offer: Uint8Array,
-  accept: Uint8Array,
-  sign: Uint8Array,
-): DlcTransactions /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_dlc_transactions_from_signed_messages(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(sign, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypeDlcTransactions.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-export function extractEcdsaSignatureFromOracleSignatures(
+export function decryptAdaptorSignature(
+  signature: AdaptorSignature,
   oracleSignatures: Array<Uint8Array>,
-  adaptorSignature: Uint8Array,
-): Uint8Array /*throws*/ {
+): Signature /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_extract_ecdsa_signature_from_oracle_signatures(
+      return nativeModule().uniffi_ddk_ffi_fn_func_decrypt_adaptor_signature(
+        FfiConverterTypeAdaptorSignature.lower(signature, nativeModule().rustbuffer_alloc),
         FfiConverterSequenceBytes.lower(oracleSignatures, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(adaptorSignature, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterUint8Array.lift(__rb)
+    return FfiConverterTypeSignature.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
 /**
- * Verify SignDlc and complete the funding transaction: the wallet signs the
- * accepting party's funding inputs, and the contract key its half of each
- * spliced input.
+ * Verifies the whole signed contract, as `verify_contract` does, and says what
+ * the accepting party signs to complete the funding transaction.
+ */
+export function finalizeRequest(
+  offer: OfferMessage,
+  accept: AcceptMessage,
+  sign: SignMessage,
+): FundingSigningRequest /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_finalize_request(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSignMessage.lower(sign, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterTypeFundingSigningRequest.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * Verify the signed contract and complete the funding transaction, ready to
+ * broadcast: the wallet signs the accepting party's funding inputs, and the
+ * contract key its half of each spliced input.
  */
 export async function finalizeSign(
-  offer: Uint8Array,
-  accept: Uint8Array,
-  sign: Uint8Array,
+  offer: OfferMessage,
+  accept: AcceptMessage,
+  sign: SignMessage,
   signers: SignersLike,
   asyncOpts_?: { signal: AbortSignal },
-): Promise<Uint8Array> /*throws*/ {
+): Promise<Transaction> /*throws*/ {
   return await uniffiRustCallAsync(
     /*rustCaller:*/ uniffiCaller,
     /*rustFutureFunc:*/ () => {
       return nativeModule().uniffi_ddk_ffi_fn_func_finalize_sign(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(sign, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSignMessage.lower(sign, nativeModule().rustbuffer_alloc),
         FfiConverterTypeSigners.lower(signers, nativeModule().rustbuffer_alloc),
       )
     },
@@ -957,7 +569,7 @@ export async function finalizeSign(
     // already JS-owned.
     /*liftFunc:*/ (__rb) => {
       try {
-        return FfiConverterUint8Array.lift(__rb)
+        return FfiConverterTypeTransaction.lift(__rb)
       } finally {
         nativeModule().rustbuffer_free(__rb)
       }
@@ -969,93 +581,33 @@ export async function finalizeSign(
 }
 
 /**
- * Completes the funding transaction for an accepting party whose contract key
- * is held externally: the same result as `finalize_sign`, with this party's
- * half of each splice input taken from `dlc_input_signatures`
- * (`prepare_finalize_sign` lists them) rather than derived from keys.
- *
- * `signed_funding_psbt` carries finalized witnesses for the accepting party's
- * wallet inputs; with none, the unsigned funding PSBT is enough.
+ * Builds a funding input from a wallet coin, for a party's `funding_inputs`.
  */
-export function finalizeSignWithSignatures(
-  offer: Uint8Array,
-  accept: Uint8Array,
-  sign: Uint8Array,
-  signedFundingPsbt: Uint8Array,
-  dlcInputSignatures: Array<DlcInputSignature> = [],
-): Uint8Array /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_finalize_sign_with_signatures(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(sign, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(signedFundingPsbt, nativeModule().rustbuffer_alloc),
-        FfiConverterSequenceTypeDlcInputSignature.lower(dlcInputSignatures, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterUint8Array.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Builds a wire-encoded `FundingInput` from a wallet UTXO, ready to place in a
- * party's `funding_inputs`.
- *
- * - `previous_transaction`: the full consensus-serialized transaction that
- * created the UTXO being spent.
- * - `vout`: the output index of the UTXO within that transaction.
- * - `input_serial_id`: orders the input in the funding transaction; randomly
- * generated when `None`.
- * - `sequence`: the input sequence (usually `0xffffffff`).
- * - `max_witness_len`: the input's maximum witness length (e.g. 108 for
- * P2WPKH).
- * - `redeem_script`: the redeem script for a P2SH input, or empty for others.
- */
-export function fundingInput(
-  previousTransaction: Uint8Array,
-  vout: number,
-  inputSerialId: bigint | undefined,
-  sequence: number,
-  maxWitnessLen: number,
-  redeemScript: Uint8Array,
-): Uint8Array /*throws*/ {
+export function fundingInput(params: FundingInputParams): FundingInput /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_funding_input(
-        FfiConverterUint8Array.lower(previousTransaction, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(vout, nativeModule().rustbuffer_alloc),
-        FfiConverterOptionalUInt64.lower(inputSerialId, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt32.lower(sequence, nativeModule().rustbuffer_alloc),
-        FfiConverterUInt16.lower(maxWitnessLen, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(redeemScript, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeFundingInputParams.lower(params, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterUint8Array.lift(__rb)
+    return FfiConverterTypeFundingInput.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
 /**
- * Extract public key from extended key (private or public)
- * Input: 78-byte encoded xpriv/xpub, Output: 33-byte compressed public key
+ * The 33-byte compressed public key of a 78-byte encoded extended key,
+ * private or public.
  */
-export function getPubkeyFromExtkey(extkey: Uint8Array, network: string): Uint8Array /*throws*/ {
+export function getPubkeyFromExtkey(extkey: Uint8Array, network: string): PublicKey /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_get_pubkey_from_extkey(
         FfiConverterUint8Array.lower(extkey, nativeModule().rustbuffer_alloc),
@@ -1066,36 +618,18 @@ export function getPubkeyFromExtkey(extkey: Uint8Array, network: string): Uint8A
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterUint8Array.lift(__rb)
+    return FfiConverterTypePublicKey.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
 /**
- * Get total input virtual size for fee calculation
- */
-export function getTotalInputVsize(inputs: Array<TxInputInfo>): number {
-  return FfiConverterUInt32.lift(
-    uniffiCaller.rustCall(
-      /*caller:*/ (callStatus) => {
-        return nativeModule().uniffi_ddk_ffi_fn_func_get_total_input_vsize(
-          FfiConverterSequenceTypeTxInputInfo.lower(inputs, nativeModule().rustbuffer_alloc),
-          callStatus,
-        )
-      },
-      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-    ),
-  )
-}
-
-/**
- * Convert extended private key to extended public key
- * Input: 78-byte encoded xpriv, Output: 78-byte encoded xpub
+ * The extended public key of an extended private key. Both are 78-byte encoded.
  */
 export function getXpubFromXpriv(xpriv: Uint8Array, network: string): Uint8Array /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_get_xpub_from_xpriv(
         FfiConverterUint8Array.lower(xpriv, nativeModule().rustbuffer_alloc),
@@ -1113,16 +647,15 @@ export function getXpubFromXpriv(xpriv: Uint8Array, network: string): Uint8Array
 }
 
 /**
- * The 32-byte temporary contract id an offer carries. The accepting party
- * passes it to `ContractKeyProvider::funding_pubkey` to derive its key for
- * the contract, as the offering party did when it chose the id.
+ * The 32-byte temporary contract id an offer carries, which the accepting
+ * party derives its key for the contract from.
  */
-export function offerTemporaryContractId(offer: Uint8Array): Uint8Array /*throws*/ {
+export function offerTemporaryContractId(offer: OfferMessage): Uint8Array /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_offer_temporary_contract_id(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -1136,90 +669,68 @@ export function offerTemporaryContractId(offer: Uint8Array): Uint8Array /*throws
 }
 
 /**
- * Prepare an accept, choosing omitted serial ids once. Persist `context`
- * while waiting for external approval; no key material is retained in it.
+ * The signed CET the attestations select, ready to broadcast. Validates the attestations against the contract's announcements
+ * and both parties' adaptor signatures against their funding keys; either
+ * party builds the same transaction. Rebuilds a contract created before
+ * ddk-dlc 2.0.0-rc.4 using the sign message.
  */
-export function prepareAcceptOffer(offer: Uint8Array, params: AcceptOfferParams): PreparedContract /*throws*/ {
+export function settleCet(
+  offer: OfferMessage,
+  accept: AcceptMessage,
+  sign: SignMessage,
+  attestations: Array<OracleAttestationRef>,
+): Transaction /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_prepare_accept_offer(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterTypeAcceptOfferParams.lower(params, nativeModule().rustbuffer_alloc),
+      return nativeModule().uniffi_ddk_ffi_fn_func_settle_cet(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSignMessage.lower(sign, nativeModule().rustbuffer_alloc),
+        FfiConverterSequenceTypeOracleAttestationRef.lower(attestations, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterTypePreparedContract.lift(__rb)
+    return FfiConverterTypeTransaction.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
 /**
- * Verify the offerer's sign message, then return the accepting party's half
- * of each splice input to sign; `finalize_sign_with_signatures` takes the
- * signatures. With no `dlc_inputs`, the unsigned funding PSBT is enough.
- *
- * The accept step's request lists the same inputs, so a signer may produce
- * its halves then instead; this lets one wait until the peer has signed.
+ * The signed refund, ready to broadcast once its locktime passes, from the refund signatures in the accept and sign messages.
  */
-export function prepareFinalizeSign(
-  offer: Uint8Array,
-  accept: Uint8Array,
-  sign: Uint8Array,
-): SpliceSigningRequest /*throws*/ {
+export function settleRefund(offer: OfferMessage, accept: AcceptMessage, sign: SignMessage): Transaction /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_prepare_finalize_sign(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(sign, nativeModule().rustbuffer_alloc),
+      return nativeModule().uniffi_ddk_ffi_fn_func_settle_refund(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSignMessage.lower(sign, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
     /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
   try {
-    return FfiConverterTypeSpliceSigningRequest.lift(__rb)
+    return FfiConverterTypeTransaction.lift(__rb)
   } finally {
     nativeModule().rustbuffer_free(__rb)
   }
 }
 
 /**
- * Validate the accept before requesting any offering-party signatures.
- */
-export function prepareSignAccept(offer: Uint8Array, accept: Uint8Array): PreparedContract /*throws*/ {
-  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
-    /*caller:*/ (callStatus) => {
-      return nativeModule().uniffi_ddk_ffi_fn_func_prepare_sign_accept(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        callStatus,
-      )
-    },
-    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-  )
-  try {
-    return FfiConverterTypePreparedContract.lift(__rb)
-  } finally {
-    nativeModule().rustbuffer_free(__rb)
-  }
-}
-
-/**
- * Verify the accept and produce SignDlc: the contract key signs the refund,
+ * Verify the accept and sign the contract: the contract key signs the refund,
  * the CETs and this party's half of each spliced input, and the wallet signs
  * this party's funding inputs. Every key is found from the messages.
  */
 export async function signAccept(
-  offer: Uint8Array,
-  accept: Uint8Array,
+  offer: OfferMessage,
+  accept: AcceptMessage,
   signers: SignersLike,
   asyncOpts_?: { signal: AbortSignal },
 ): Promise<SignResult> /*throws*/ {
@@ -1227,8 +738,8 @@ export async function signAccept(
     /*rustCaller:*/ uniffiCaller,
     /*rustFutureFunc:*/ () => {
       return nativeModule().uniffi_ddk_ffi_fn_func_sign_accept(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
         FfiConverterTypeSigners.lower(signers, nativeModule().rustbuffer_alloc),
       )
     },
@@ -1258,19 +769,82 @@ export async function signAccept(
 }
 
 /**
- * The ids of the previous contracts an offer splices, one per splice (DLC)
- * funding input, in funding-input order. Empty for an offer that splices
- * nothing.
- *
- * This is how the accepting party finds its own records of those contracts,
- * for inspection. Signing resolves them automatically through the provider.
+ * Makes one 162-byte adaptor signature per adaptor point.
  */
-export function splicedContractIds(offer: Uint8Array): Array<Uint8Array> /*throws*/ {
+export function signCetAdaptors(adaptors: CetAdaptors, secretKey: SecretKey): Array<AdaptorSignature> /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_sign_cet_adaptors(
+        FfiConverterTypeCetAdaptors.lower(adaptors, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSecretKey.lower(secretKey, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterSequenceTypeAdaptorSignature.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * Signs everything in a contract request with a secret key: the refund, and
+ * one adaptor signature per adaptor point.
+ */
+export function signContract(request: ContractSigningRequest, secretKey: SecretKey): ContractSignatures /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_sign_contract(
+        FfiConverterTypeContractSigningRequest.lower(request, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSecretKey.lower(secretKey, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterTypeContractSignatures.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * Verifies an accept message and says what the offering party signs.
+ */
+export function signRequest(offer: OfferMessage, accept: AcceptMessage): SignRequest /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_sign_request(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+  )
+  try {
+    return FfiConverterTypeSignRequest.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
+}
+
+/**
+ * The ids of the previous contracts an offer splices, in funding-input order.
+ * Empty for an offer that splices nothing.
+ */
+export function splicedContractIds(offer: OfferMessage): Array<Uint8Array> /*throws*/ {
   const __rb: Uint8Array = uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       return nativeModule().uniffi_ddk_ffi_fn_func_spliced_contract_ids(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -1284,18 +858,17 @@ export function splicedContractIds(offer: Uint8Array): Array<Uint8Array> /*throw
 }
 
 /**
- * Validates an accept message against its offer: the acceptor's CET adaptor
- * signatures and refund signature must be valid for the contract the two
- * messages describe. This is the same check `sign_accept` runs internally,
- * exposed so a stored/received `AcceptDlc` can be verified on its own.
+ * Validates an accept message against its offer: the accepting party's CET
+ * adaptor signatures and refund signature must be valid for the contract the
+ * two messages describe. [`sign_accept`] runs this itself.
  */
-export function validateAccept(offer: Uint8Array, accept: Uint8Array): void /*throws*/ {
+export function validateAccept(offer: OfferMessage, accept: AcceptMessage): void /*throws*/ {
   uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       nativeModule().uniffi_ddk_ffi_fn_func_validate_accept(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -1309,14 +882,10 @@ export function validateAccept(offer: Uint8Array, accept: Uint8Array): void /*th
  * seconds: an offer whose closest oracle event matured at or before it is
  * rejected, because the offering party may already know the outcome.
  *
- * The lifecycle functions already validate internally (`accept_offer` validates
- * the offer, `sign_accept` validates the accept, `finalize_sign` validates the
- * sign); these `validate_*` functions expose the same checks standalone, so a
- * consumer can independently verify a stored or received message at any time —
- * e.g. before persisting it, or when loading it back later.
+ * [`accept_offer`] runs this itself.
  */
 export function validateOffer(
-  offer: Uint8Array,
+  offer: OfferMessage,
   minTimeoutInterval: number,
   maxTimeoutInterval: number,
   nowUnix: bigint,
@@ -1325,7 +894,7 @@ export function validateOffer(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
       nativeModule().uniffi_ddk_ffi_fn_func_validate_offer(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
         FfiConverterUInt32.lower(minTimeoutInterval, nativeModule().rustbuffer_alloc),
         FfiConverterUInt32.lower(maxTimeoutInterval, nativeModule().rustbuffer_alloc),
         FfiConverterUInt64.lower(nowUnix, nativeModule().rustbuffer_alloc),
@@ -1337,19 +906,21 @@ export function validateOffer(
 }
 
 /**
- * Validates a sign message against its offer and accept: the offerer's CET
- * adaptor signatures and refund signature must be valid. This is the same
- * check `finalize_sign` runs internally, exposed so a stored/received `SignDlc`
- * can be verified on its own.
+ * Checks a set of adaptor signatures by one key. Fails unless there is exactly
+ * one valid signature for every adaptor point.
  */
-export function validateSign(offer: Uint8Array, accept: Uint8Array, sign: Uint8Array): void /*throws*/ {
+export function verifyCetAdaptors(
+  adaptors: CetAdaptors,
+  publicKey: PublicKey,
+  signatures: Array<AdaptorSignature>,
+): void /*throws*/ {
   uniffiCaller.rustCallWithError(
     /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
     /*caller:*/ (callStatus) => {
-      nativeModule().uniffi_ddk_ffi_fn_func_validate_sign(
-        FfiConverterUint8Array.lower(offer, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(accept, nativeModule().rustbuffer_alloc),
-        FfiConverterUint8Array.lower(sign, nativeModule().rustbuffer_alloc),
+      nativeModule().uniffi_ddk_ffi_fn_func_verify_cet_adaptors(
+        FfiConverterTypeCetAdaptors.lower(adaptors, nativeModule().rustbuffer_alloc),
+        FfiConverterTypePublicKey.lower(publicKey, nativeModule().rustbuffer_alloc),
+        FfiConverterSequenceTypeAdaptorSignature.lower(signatures, nativeModule().rustbuffer_alloc),
         callStatus,
       )
     },
@@ -1357,32 +928,37 @@ export function validateSign(offer: Uint8Array, accept: Uint8Array, sign: Uint8A
   )
 }
 
-export function verifyCetAdaptorSigsFromOracleInfo(
-  adaptorSigs: Array<AdaptorSignature>,
-  cets: Array<Transaction>,
-  oracleInfos: Array<OracleInfo>,
-  pubkey: Uint8Array,
-  fundingScriptPubkey: Uint8Array,
-  totalCollateral: bigint,
-  msgs: Array<Array<Array<Uint8Array>>>,
-): boolean {
-  return FfiConverterBool.lift(
-    uniffiCaller.rustCall(
-      /*caller:*/ (callStatus) => {
-        return nativeModule().uniffi_ddk_ffi_fn_func_verify_cet_adaptor_sigs_from_oracle_info(
-          FfiConverterSequenceTypeAdaptorSignature.lower(adaptorSigs, nativeModule().rustbuffer_alloc),
-          FfiConverterSequenceTypeTransaction.lower(cets, nativeModule().rustbuffer_alloc),
-          FfiConverterSequenceTypeOracleInfo.lower(oracleInfos, nativeModule().rustbuffer_alloc),
-          FfiConverterUint8Array.lower(pubkey, nativeModule().rustbuffer_alloc),
-          FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-          FfiConverterUInt64.lower(totalCollateral, nativeModule().rustbuffer_alloc),
-          FfiConverterSequenceSequenceSequenceBytes.lower(msgs, nativeModule().rustbuffer_alloc),
-          callStatus,
-        )
-      },
-      /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-    ),
+/**
+ * Verifies that three messages describe one contract and that every signature
+ * they carry is valid: both parties' refund and CET adaptor signatures, the
+ * offering party's funding witnesses, and its half of each spliced input.
+ *
+ * Use it on messages received or restored from storage. [`finalize_sign`] runs
+ * it itself. The accepting party's funding witnesses are not in the messages,
+ * so they are not covered.
+ */
+export function verifyContract(
+  offer: OfferMessage,
+  accept: AcceptMessage,
+  sign: SignMessage,
+): VerifiedContract /*throws*/ {
+  const __rb: Uint8Array = uniffiCaller.rustCallWithError(
+    /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
+    /*caller:*/ (callStatus) => {
+      return nativeModule().uniffi_ddk_ffi_fn_func_verify_contract(
+        FfiConverterTypeOfferMessage.lower(offer, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeAcceptMessage.lower(accept, nativeModule().rustbuffer_alloc),
+        FfiConverterTypeSignMessage.lower(sign, nativeModule().rustbuffer_alloc),
+        callStatus,
+      )
+    },
+    /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
   )
+  try {
+    return FfiConverterTypeVerifiedContract.lift(__rb)
+  } finally {
+    nativeModule().rustbuffer_free(__rb)
+  }
 }
 
 export function version(): string {
@@ -1400,31 +976,56 @@ export function version(): string {
 }
 
 /**
- * One party's Bitcoin-level contract data (mirrors [`ddk::contract::PartyParams`]).
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type PublicKey = Uint8Array
+// FfiConverter for PublicKey, a type alias for Uint8Array.
+const FfiConverterTypePublicKey = FfiConverterUint8Array
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type FundingInput = Uint8Array
+// FfiConverter for FundingInput, a type alias for Uint8Array.
+const FfiConverterTypeFundingInput = FfiConverterUint8Array
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type ScriptBuf = Uint8Array
+// FfiConverter for ScriptBuf, a type alias for Uint8Array.
+const FfiConverterTypeScriptBuf = FfiConverterUint8Array
+
+/**
+ * One party's side of a new contract.
  */
 export type ContractPartyParams = {
   /**
-   * The 33-byte compressed DLC funding public key.
+   * The 33-byte compressed contract funding public key.
    */
-  fundingPubkey: Uint8Array
+  fundingPubkey: PublicKey
   /**
-   * The wallet UTXOs this party contributes, each a wire-encoded `FundingInput`.
+   * The coins this party contributes, from `funding_input` or
+   * `create_dlc_splice_input`.
    */
-  fundingInputs: Array<Uint8Array>
+  fundingInputs: Array<FundingInput>
   /**
-   * The script pubkey (raw bytes) CET and refund payouts are sent to.
+   * The script CET and refund payouts are sent to.
    */
-  payoutSpk: Uint8Array
+  payoutSpk: ScriptBuf
   /**
-   * Serial id ordering the payout output; randomly generated when `None`.
+   * Orders the payout output; drawn at random when omitted.
    */
   payoutSerialId?: bigint
   /**
-   * The script pubkey (raw bytes) funding change is sent to.
+   * The script funding change is sent to.
    */
-  changeSpk: Uint8Array
+  changeSpk: ScriptBuf
   /**
-   * Serial id ordering the change output; randomly generated when `None`.
+   * Orders the change output; drawn at random when omitted.
    */
   changeSerialId?: bigint
 }
@@ -1449,29 +1050,29 @@ const FfiConverterTypeContractPartyParams = (() => {
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        fundingPubkey: FfiConverterUint8Array.readFromCursor(c),
-        fundingInputs: FfiConverterSequenceBytes.readFromCursor(c),
-        payoutSpk: FfiConverterUint8Array.readFromCursor(c),
+        fundingPubkey: FfiConverterTypePublicKey.readFromCursor(c),
+        fundingInputs: FfiConverterSequenceTypeFundingInput.readFromCursor(c),
+        payoutSpk: FfiConverterTypeScriptBuf.readFromCursor(c),
         payoutSerialId: FfiConverterOptionalUInt64.readFromCursor(c),
-        changeSpk: FfiConverterUint8Array.readFromCursor(c),
+        changeSpk: FfiConverterTypeScriptBuf.readFromCursor(c),
         changeSerialId: FfiConverterOptionalUInt64.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.fundingPubkey, c)
-      FfiConverterSequenceBytes.writeIntoCursor(value.fundingInputs, c)
-      FfiConverterUint8Array.writeIntoCursor(value.payoutSpk, c)
+      FfiConverterTypePublicKey.writeIntoCursor(value.fundingPubkey, c)
+      FfiConverterSequenceTypeFundingInput.writeIntoCursor(value.fundingInputs, c)
+      FfiConverterTypeScriptBuf.writeIntoCursor(value.payoutSpk, c)
       FfiConverterOptionalUInt64.writeIntoCursor(value.payoutSerialId, c)
-      FfiConverterUint8Array.writeIntoCursor(value.changeSpk, c)
+      FfiConverterTypeScriptBuf.writeIntoCursor(value.changeSpk, c)
       FfiConverterOptionalUInt64.writeIntoCursor(value.changeSerialId, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUint8Array.allocationSize(value.fundingPubkey) +
-        FfiConverterSequenceBytes.allocationSize(value.fundingInputs) +
-        FfiConverterUint8Array.allocationSize(value.payoutSpk) +
+        FfiConverterTypePublicKey.allocationSize(value.fundingPubkey) +
+        FfiConverterSequenceTypeFundingInput.allocationSize(value.fundingInputs) +
+        FfiConverterTypeScriptBuf.allocationSize(value.payoutSpk) +
         FfiConverterOptionalUInt64.allocationSize(value.payoutSerialId) +
-        FfiConverterUint8Array.allocationSize(value.changeSpk) +
+        FfiConverterTypeScriptBuf.allocationSize(value.changeSpk) +
         FfiConverterOptionalUInt64.allocationSize(value.changeSerialId)
       )
     }
@@ -1480,12 +1081,9 @@ const FfiConverterTypeContractPartyParams = (() => {
 })()
 
 /**
- * Parameters for [`accept_offer`] (mirrors [`ddk::contract::AcceptOfferParams`]).
+ * Parameters for [`accept_offer`].
  */
 export type AcceptOfferParams = {
-  /**
-   * The accepting party's Bitcoin-level contract data.
-   */
   party: ContractPartyParams
   /**
    * The minimum accepted interval between oracle maturity and the refund locktime.
@@ -1548,787 +1146,6 @@ const FfiConverterTypeAcceptOfferParams = (() => {
   return new FFIConverter()
 })()
 
-const stringConverter = (() => {
-  const encoder = new TextEncoder()
-  const decoder = new TextDecoder()
-  return {
-    stringToBytes: (s: string) => encoder.encode(s),
-    bytesToString: (ab: UniffiByteArray) => decoder.decode(ab),
-    stringByteLength: (s: string) => encoder.encode(s).byteLength,
-    writeStringIntoBuffer: (s: string, buf: any, offset: number): number => {
-      const view = new Uint8Array(buf.arrayBuffer, offset, buf.arrayBuffer.byteLength - offset)
-      return encoder.encodeInto(s, view).written
-    },
-    readStringFromBuffer: (buf: any, offset: number, length: number): string =>
-      decoder.decode(new Uint8Array(buf.arrayBuffer, offset, length)),
-  }
-})()
-const FfiConverterString = uniffiCreateFfiConverterString(stringConverter)
-
-export type TxInput = {
-  txid: string
-  vout: number
-  scriptSig: Uint8Array
-  sequence: number
-  witness: Array<Uint8Array>
-}
-
-/**
- * Generated factory for {@link TxInput} record objects.
- */
-export const TxInput = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<TxInput, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<TxInput>,
-  })
-})()
-
-const FfiConverterTypeTxInput = (() => {
-  type TypeName = TxInput
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        txid: FfiConverterString.readFromCursor(c),
-        vout: FfiConverterUInt32.readFromCursor(c),
-        scriptSig: FfiConverterUint8Array.readFromCursor(c),
-        sequence: FfiConverterUInt32.readFromCursor(c),
-        witness: FfiConverterSequenceBytes.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterString.writeIntoCursor(value.txid, c)
-      FfiConverterUInt32.writeIntoCursor(value.vout, c)
-      FfiConverterUint8Array.writeIntoCursor(value.scriptSig, c)
-      FfiConverterUInt32.writeIntoCursor(value.sequence, c)
-      FfiConverterSequenceBytes.writeIntoCursor(value.witness, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterString.allocationSize(value.txid) +
-        FfiConverterUInt32.allocationSize(value.vout) +
-        FfiConverterUint8Array.allocationSize(value.scriptSig) +
-        FfiConverterUInt32.allocationSize(value.sequence) +
-        FfiConverterSequenceBytes.allocationSize(value.witness)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type TxOutput = {
-  value: bigint
-  scriptPubkey: Uint8Array
-}
-
-/**
- * Generated factory for {@link TxOutput} record objects.
- */
-export const TxOutput = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<TxOutput, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<TxOutput>,
-    isDust(self_: TxOutput): boolean {
-      return FfiConverterBool.lift(
-        uniffiCaller.rustCall(
-          /*caller:*/ (callStatus) => {
-            return nativeModule().uniffi_ddk_ffi_fn_method_txoutput_is_dust(
-              FfiConverterTypeTxOutput.lower(self_, nativeModule().rustbuffer_alloc),
-              callStatus,
-            )
-          },
-          /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-        ),
-      )
-    },
-  })
-})()
-
-const FfiConverterTypeTxOutput = (() => {
-  type TypeName = TxOutput
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        value: FfiConverterUInt64.readFromCursor(c),
-        scriptPubkey: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUInt64.writeIntoCursor(value.value, c)
-      FfiConverterUint8Array.writeIntoCursor(value.scriptPubkey, c)
-    }
-    allocationSize(value: TypeName): number {
-      return FfiConverterUInt64.allocationSize(value.value) + FfiConverterUint8Array.allocationSize(value.scriptPubkey)
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type Transaction = {
-  version: number
-  lockTime: number
-  inputs: Array<TxInput>
-  outputs: Array<TxOutput>
-  rawBytes: Uint8Array
-}
-
-/**
- * Generated factory for {@link Transaction} record objects.
- */
-export const Transaction = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<Transaction, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<Transaction>,
-    addSignature(self_: Transaction, signature: Uint8Array, pubkey: Uint8Array, inputIndex: number): Transaction {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_add_signature(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(signature, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(pubkey, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt32.lower(inputIndex, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterTypeTransaction.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    cetAdaptorSignatureFromOracleInfo(
-      self_: Transaction,
-      oracleInfo: OracleInfo,
-      fundingSk: Uint8Array,
-      fundingScriptPubkey: Uint8Array,
-      totalCollateral: bigint,
-      msgs: Array<Uint8Array>,
-    ): AdaptorSignature {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_cet_adaptor_signature_from_oracle_info(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterTypeOracleInfo.lower(oracleInfo, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(fundingSk, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt64.lower(totalCollateral, nativeModule().rustbuffer_alloc),
-            FfiConverterSequenceBytes.lower(msgs, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterTypeAdaptorSignature.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    cetAdaptorSignatureInputs(
-      self_: Transaction,
-      oracleInfo: Array<OracleInfo>,
-      fundingScriptPubkey: Uint8Array,
-      fundOutputValue: bigint,
-      msgs: Array<Array<Uint8Array>>,
-    ): CetAdaptorSignatureDebugInfo {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_cet_adaptor_signature_inputs(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterSequenceTypeOracleInfo.lower(oracleInfo, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt64.lower(fundOutputValue, nativeModule().rustbuffer_alloc),
-            FfiConverterSequenceSequenceBytes.lower(msgs, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterTypeCetAdaptorSignatureDebugInfo.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    cetSighash(self_: Transaction, fundingScriptPubkey: Uint8Array, fundOutputValue: bigint): Uint8Array {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_cet_sighash(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt64.lower(fundOutputValue, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterUint8Array.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    rawFundingInputSignature(
-      self_: Transaction,
-      privkey: Uint8Array,
-      prevTxId: string,
-      prevTxVout: number,
-      value: bigint,
-    ): Uint8Array {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_raw_funding_input_signature(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(privkey, nativeModule().rustbuffer_alloc),
-            FfiConverterString.lower(prevTxId, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt32.lower(prevTxVout, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt64.lower(value, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterUint8Array.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    signCet(
-      self_: Transaction,
-      adaptorSignature: Uint8Array,
-      oracleSignatures: Array<Uint8Array>,
-      fundingSecretKey: Uint8Array,
-      otherPubkey: Uint8Array,
-      fundingScriptPubkey: Uint8Array,
-      fundOutputValue: bigint,
-    ): Transaction {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_sign_cet(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(adaptorSignature, nativeModule().rustbuffer_alloc),
-            FfiConverterSequenceBytes.lower(oracleSignatures, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(fundingSecretKey, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(otherPubkey, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt64.lower(fundOutputValue, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterTypeTransaction.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    signFundInput(
-      self_: Transaction,
-      privkey: Uint8Array,
-      prevTxId: string,
-      prevTxVout: number,
-      value: bigint,
-    ): Transaction {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_sign_fund_input(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(privkey, nativeModule().rustbuffer_alloc),
-            FfiConverterString.lower(prevTxId, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt32.lower(prevTxVout, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt64.lower(value, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterTypeTransaction.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    signMultiSigInput(
-      self_: Transaction,
-      dlcInput: DlcInputInfo,
-      localPrivkey: Uint8Array,
-      remoteSignature: Uint8Array,
-    ): Transaction {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_transaction_sign_multi_sig_input(
-            FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterTypeDlcInputInfo.lower(dlcInput, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(localPrivkey, nativeModule().rustbuffer_alloc),
-            FfiConverterUint8Array.lower(remoteSignature, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterTypeTransaction.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-    verifyFundSignature(
-      self_: Transaction,
-      signature: Uint8Array,
-      pubkey: Uint8Array,
-      txid: string,
-      vout: number,
-      inputAmount: bigint,
-    ): boolean {
-      return FfiConverterBool.lift(
-        uniffiCaller.rustCallWithError(
-          /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-          /*caller:*/ (callStatus) => {
-            return nativeModule().uniffi_ddk_ffi_fn_method_transaction_verify_fund_signature(
-              FfiConverterTypeTransaction.lower(self_, nativeModule().rustbuffer_alloc),
-              FfiConverterUint8Array.lower(signature, nativeModule().rustbuffer_alloc),
-              FfiConverterUint8Array.lower(pubkey, nativeModule().rustbuffer_alloc),
-              FfiConverterString.lower(txid, nativeModule().rustbuffer_alloc),
-              FfiConverterUInt32.lower(vout, nativeModule().rustbuffer_alloc),
-              FfiConverterUInt64.lower(inputAmount, nativeModule().rustbuffer_alloc),
-              callStatus,
-            )
-          },
-          /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-        ),
-      )
-    },
-  })
-})()
-
-const FfiConverterTypeTransaction = (() => {
-  type TypeName = Transaction
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        version: FfiConverterInt32.readFromCursor(c),
-        lockTime: FfiConverterUInt32.readFromCursor(c),
-        inputs: FfiConverterSequenceTypeTxInput.readFromCursor(c),
-        outputs: FfiConverterSequenceTypeTxOutput.readFromCursor(c),
-        rawBytes: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterInt32.writeIntoCursor(value.version, c)
-      FfiConverterUInt32.writeIntoCursor(value.lockTime, c)
-      FfiConverterSequenceTypeTxInput.writeIntoCursor(value.inputs, c)
-      FfiConverterSequenceTypeTxOutput.writeIntoCursor(value.outputs, c)
-      FfiConverterUint8Array.writeIntoCursor(value.rawBytes, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterInt32.allocationSize(value.version) +
-        FfiConverterUInt32.allocationSize(value.lockTime) +
-        FfiConverterSequenceTypeTxInput.allocationSize(value.inputs) +
-        FfiConverterSequenceTypeTxOutput.allocationSize(value.outputs) +
-        FfiConverterUint8Array.allocationSize(value.rawBytes)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type DlcTransactions = {
-  fund: Transaction
-  cets: Array<Transaction>
-  refund: Transaction
-  fundingWitnessScript: Uint8Array
-}
-
-/**
- * Generated factory for {@link DlcTransactions} record objects.
- */
-export const DlcTransactions = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<DlcTransactions, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<DlcTransactions>,
-  })
-})()
-
-const FfiConverterTypeDlcTransactions = (() => {
-  type TypeName = DlcTransactions
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        fund: FfiConverterTypeTransaction.readFromCursor(c),
-        cets: FfiConverterSequenceTypeTransaction.readFromCursor(c),
-        refund: FfiConverterTypeTransaction.readFromCursor(c),
-        fundingWitnessScript: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterTypeTransaction.writeIntoCursor(value.fund, c)
-      FfiConverterSequenceTypeTransaction.writeIntoCursor(value.cets, c)
-      FfiConverterTypeTransaction.writeIntoCursor(value.refund, c)
-      FfiConverterUint8Array.writeIntoCursor(value.fundingWitnessScript, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterTypeTransaction.allocationSize(value.fund) +
-        FfiConverterSequenceTypeTransaction.allocationSize(value.cets) +
-        FfiConverterTypeTransaction.allocationSize(value.refund) +
-        FfiConverterUint8Array.allocationSize(value.fundingWitnessScript)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * The result of [`accept_offer`].
- */
-export type AcceptResult = {
-  /**
-   * The wire-encoded `AcceptDlc` message to send to the offering party.
-   */
-  accept: Uint8Array
-  /**
-   * The unsigned funding, CET, and refund transactions.
-   */
-  transactions: DlcTransactions
-  /**
-   * The BIP-174 funding PSBT ready to be signed by either party's funding source.
-   */
-  fundingPsbt: Uint8Array
-}
-
-/**
- * Generated factory for {@link AcceptResult} record objects.
- */
-export const AcceptResult = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<AcceptResult, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<AcceptResult>,
-  })
-})()
-
-const FfiConverterTypeAcceptResult = (() => {
-  type TypeName = AcceptResult
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        accept: FfiConverterUint8Array.readFromCursor(c),
-        transactions: FfiConverterTypeDlcTransactions.readFromCursor(c),
-        fundingPsbt: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.accept, c)
-      FfiConverterTypeDlcTransactions.writeIntoCursor(value.transactions, c)
-      FfiConverterUint8Array.writeIntoCursor(value.fundingPsbt, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUint8Array.allocationSize(value.accept) +
-        FfiConverterTypeDlcTransactions.allocationSize(value.transactions) +
-        FfiConverterUint8Array.allocationSize(value.fundingPsbt)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type AdaptorSignature = {
-  signature: Uint8Array
-  proof: Uint8Array
-}
-
-/**
- * Generated factory for {@link AdaptorSignature} record objects.
- */
-export const AdaptorSignature = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<AdaptorSignature, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<AdaptorSignature>,
-    verifyFromOracleInfo(
-      self_: AdaptorSignature,
-      cet: Transaction,
-      oracleInfos: Array<OracleInfo>,
-      pubkey: Uint8Array,
-      fundingScriptPubkey: Uint8Array,
-      totalCollateral: bigint,
-      msgs: Array<Array<Uint8Array>>,
-    ): boolean {
-      return FfiConverterBool.lift(
-        uniffiCaller.rustCall(
-          /*caller:*/ (callStatus) => {
-            return nativeModule().uniffi_ddk_ffi_fn_method_adaptorsignature_verify_from_oracle_info(
-              FfiConverterTypeAdaptorSignature.lower(self_, nativeModule().rustbuffer_alloc),
-              FfiConverterTypeTransaction.lower(cet, nativeModule().rustbuffer_alloc),
-              FfiConverterSequenceTypeOracleInfo.lower(oracleInfos, nativeModule().rustbuffer_alloc),
-              FfiConverterUint8Array.lower(pubkey, nativeModule().rustbuffer_alloc),
-              FfiConverterUint8Array.lower(fundingScriptPubkey, nativeModule().rustbuffer_alloc),
-              FfiConverterUInt64.lower(totalCollateral, nativeModule().rustbuffer_alloc),
-              FfiConverterSequenceSequenceBytes.lower(msgs, nativeModule().rustbuffer_alloc),
-              callStatus,
-            )
-          },
-          /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-        ),
-      )
-    },
-  })
-})()
-
-const FfiConverterTypeAdaptorSignature = (() => {
-  type TypeName = AdaptorSignature
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        signature: FfiConverterUint8Array.readFromCursor(c),
-        proof: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.signature, c)
-      FfiConverterUint8Array.writeIntoCursor(value.proof, c)
-    }
-    allocationSize(value: TypeName): number {
-      return FfiConverterUint8Array.allocationSize(value.signature) + FfiConverterUint8Array.allocationSize(value.proof)
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * Debug info for CET adaptor signature inputs.
- *
- * Contains all the values that go into creating an adaptor signature,
- * useful for comparing with external signers during debugging.
- *
- * This struct is intentionally always available (not feature-gated)
- * to support production debugging scenarios.
- */
-export type CetAdaptorSignatureDebugInfo = {
-  /**
-   * The sighash (32 bytes) - this is the message that gets signed
-   */
-  sighash: Uint8Array
-  /**
-   * The adaptor point (33 bytes compressed public key)
-   */
-  adaptorPoint: Uint8Array
-  /**
-   * Input index (always 0 for CETs)
-   */
-  inputIndex: number
-  /**
-   * The funding script pubkey used for sighash
-   */
-  scriptPubkey: Uint8Array
-  /**
-   * The fund output value used for sighash
-   */
-  value: bigint
-  /**
-   * The CET txid
-   */
-  cetTxid: string
-  /**
-   * Raw CET bytes for verification
-   */
-  cetRaw: Uint8Array
-}
-
-/**
- * Generated factory for {@link CetAdaptorSignatureDebugInfo} record objects.
- */
-export const CetAdaptorSignatureDebugInfo = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<CetAdaptorSignatureDebugInfo, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<CetAdaptorSignatureDebugInfo>,
-  })
-})()
-
-const FfiConverterTypeCetAdaptorSignatureDebugInfo = (() => {
-  type TypeName = CetAdaptorSignatureDebugInfo
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        sighash: FfiConverterUint8Array.readFromCursor(c),
-        adaptorPoint: FfiConverterUint8Array.readFromCursor(c),
-        inputIndex: FfiConverterUInt32.readFromCursor(c),
-        scriptPubkey: FfiConverterUint8Array.readFromCursor(c),
-        value: FfiConverterUInt64.readFromCursor(c),
-        cetTxid: FfiConverterString.readFromCursor(c),
-        cetRaw: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.sighash, c)
-      FfiConverterUint8Array.writeIntoCursor(value.adaptorPoint, c)
-      FfiConverterUInt32.writeIntoCursor(value.inputIndex, c)
-      FfiConverterUint8Array.writeIntoCursor(value.scriptPubkey, c)
-      FfiConverterUInt64.writeIntoCursor(value.value, c)
-      FfiConverterString.writeIntoCursor(value.cetTxid, c)
-      FfiConverterUint8Array.writeIntoCursor(value.cetRaw, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUint8Array.allocationSize(value.sighash) +
-        FfiConverterUint8Array.allocationSize(value.adaptorPoint) +
-        FfiConverterUInt32.allocationSize(value.inputIndex) +
-        FfiConverterUint8Array.allocationSize(value.scriptPubkey) +
-        FfiConverterUInt64.allocationSize(value.value) +
-        FfiConverterString.allocationSize(value.cetTxid) +
-        FfiConverterUint8Array.allocationSize(value.cetRaw)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * One CET adaptor signature to produce.
- */
-export type CetSigningRequest = {
-  /**
-   * The CET as a BIP-174 PSBT spending the 2-of-2 funding output, with its
-   * `witness_utxo` and `witness_script` set.
-   */
-  psbt: Uint8Array
-  /**
-   * The 33-byte point the signature is encrypted to: the oracle outcome
-   * this CET pays out on.
-   */
-  adaptorPoint: Uint8Array
-}
-
-/**
- * Generated factory for {@link CetSigningRequest} record objects.
- */
-export const CetSigningRequest = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<CetSigningRequest, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<CetSigningRequest>,
-  })
-})()
-
-const FfiConverterTypeCetSigningRequest = (() => {
-  type TypeName = CetSigningRequest
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        psbt: FfiConverterUint8Array.readFromCursor(c),
-        adaptorPoint: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.psbt, c)
-      FfiConverterUint8Array.writeIntoCursor(value.adaptorPoint, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUint8Array.allocationSize(value.psbt) + FfiConverterUint8Array.allocationSize(value.adaptorPoint)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type ChangeOutputAndFees = {
-  changeOutput: TxOutput
-  fundFee: bigint
-  cetFee: bigint
-}
-
-/**
- * Generated factory for {@link ChangeOutputAndFees} record objects.
- */
-export const ChangeOutputAndFees = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<ChangeOutputAndFees, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<ChangeOutputAndFees>,
-  })
-})()
-
-const FfiConverterTypeChangeOutputAndFees = (() => {
-  type TypeName = ChangeOutputAndFees
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        changeOutput: FfiConverterTypeTxOutput.readFromCursor(c),
-        fundFee: FfiConverterUInt64.readFromCursor(c),
-        cetFee: FfiConverterUInt64.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterTypeTxOutput.writeIntoCursor(value.changeOutput, c)
-      FfiConverterUInt64.writeIntoCursor(value.fundFee, c)
-      FfiConverterUInt64.writeIntoCursor(value.cetFee, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterTypeTxOutput.allocationSize(value.changeOutput) +
-        FfiConverterUInt64.allocationSize(value.fundFee) +
-        FfiConverterUInt64.allocationSize(value.cetFee)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
 /**
  * Identifies the key a message needs. Every field is read from the messages,
  * so a provider can resolve it from stored contracts or derive it directly.
@@ -2338,7 +1155,7 @@ export type ContractKeyRequest = {
    * The 33-byte funding public key that must sign, as published in the
    * offer or accept.
    */
-  fundingPubkey: Uint8Array
+  fundingPubkey: PublicKey
   /**
    * The contract's 32-byte temporary id: the offer's, from which both
    * parties derive their keys. For a splice input, the previous contract's,
@@ -2372,21 +1189,1077 @@ const FfiConverterTypeContractKeyRequest = (() => {
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        fundingPubkey: FfiConverterUint8Array.readFromCursor(c),
+        fundingPubkey: FfiConverterTypePublicKey.readFromCursor(c),
         temporaryContractId: FfiConverterUint8Array.readFromCursor(c),
         contractId: FfiConverterUint8Array.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.fundingPubkey, c)
+      FfiConverterTypePublicKey.writeIntoCursor(value.fundingPubkey, c)
       FfiConverterUint8Array.writeIntoCursor(value.temporaryContractId, c)
       FfiConverterUint8Array.writeIntoCursor(value.contractId, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUint8Array.allocationSize(value.fundingPubkey) +
+        FfiConverterTypePublicKey.allocationSize(value.fundingPubkey) +
         FfiConverterUint8Array.allocationSize(value.temporaryContractId) +
         FfiConverterUint8Array.allocationSize(value.contractId)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+const stringConverter = (() => {
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+  return {
+    stringToBytes: (s: string) => encoder.encode(s),
+    bytesToString: (ab: UniffiByteArray) => decoder.decode(ab),
+    stringByteLength: (s: string) => encoder.encode(s).byteLength,
+    writeStringIntoBuffer: (s: string, buf: any, offset: number): number => {
+      const view = new Uint8Array(buf.arrayBuffer, offset, buf.arrayBuffer.byteLength - offset)
+      return encoder.encodeInto(s, view).written
+    },
+    readStringFromBuffer: (buf: any, offset: number, length: number): string =>
+      decoder.decode(new Uint8Array(buf.arrayBuffer, offset, length)),
+  }
+})()
+const FfiConverterString = uniffiCreateFfiConverterString(stringConverter)
+
+/**
+ * Typealias from the type name used in the UDL file to the custom type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type Psbt = BitcoinPsbt
+
+// FfiConverter for Psbt
+const FfiConverterTypePsbt = (() => {
+  type TsType = Psbt
+  type FfiType = Uint8Array
+  const intermediateConverter = FfiConverterString
+  class FFIConverter implements FfiConverter<FfiType, TsType> {
+    lift(value: FfiType): TsType {
+      const intermediate = intermediateConverter.lift(value)
+      return BitcoinPsbt.fromBase64(intermediate)
+    }
+    lower(value: TsType, alloc: RustBufferAllocator): FfiType {
+      const intermediate = value.toBase64()
+      return intermediateConverter.lower(intermediate, alloc)
+    }
+    readFromCursor(c: Cursor): TsType {
+      const intermediate = intermediateConverter.readFromCursor(c)
+      return BitcoinPsbt.fromBase64(intermediate)
+    }
+    writeIntoCursor(value: TsType, c: Cursor): void {
+      const intermediate = value.toBase64()
+      intermediateConverter.writeIntoCursor(intermediate, c)
+    }
+    allocationSize(value: TsType): number {
+      const intermediate = value.toBase64()
+      return intermediateConverter.allocationSize(intermediate)
+    }
+  }
+
+  return new FFIConverter()
+})()
+
+/**
+ * One adaptor signature to make: which CET it signs, and the point it is
+ * encrypted to. The point is the oracle outcome that CET pays out on.
+ */
+export type AdaptorPoint = {
+  /**
+   * The CET's index in the contract's CETs.
+   */
+  cetIndex: number
+  /**
+   * The 33-byte adaptor point.
+   */
+  point: PublicKey
+}
+
+/**
+ * Generated factory for {@link AdaptorPoint} record objects.
+ */
+export const AdaptorPoint = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<AdaptorPoint, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<AdaptorPoint>,
+  })
+})()
+
+const FfiConverterTypeAdaptorPoint = (() => {
+  type TypeName = AdaptorPoint
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        cetIndex: FfiConverterUInt32.readFromCursor(c),
+        point: FfiConverterTypePublicKey.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterUInt32.writeIntoCursor(value.cetIndex, c)
+      FfiConverterTypePublicKey.writeIntoCursor(value.point, c)
+    }
+    allocationSize(value: TypeName): number {
+      return FfiConverterUInt32.allocationSize(value.cetIndex) + FfiConverterTypePublicKey.allocationSize(value.point)
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * Everything one party's contract key signs in one step.
+ */
+export type ContractSigningRequest = {
+  /**
+   * The key that must sign.
+   */
+  key: ContractKeyRequest
+  /**
+   * The refund transaction, spending the 2-of-2 funding output.
+   */
+  refund: Psbt
+  /**
+   * Every CET, each spending the 2-of-2 funding output.
+   */
+  cets: Array<Psbt>
+  /**
+   * The adaptor signatures to make, in the order to return them. A CET
+   * appears once for every combination of oracle outcomes that settles to it.
+   */
+  adaptorPoints: Array<AdaptorPoint>
+}
+
+/**
+ * Generated factory for {@link ContractSigningRequest} record objects.
+ */
+export const ContractSigningRequest = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<ContractSigningRequest, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<ContractSigningRequest>,
+  })
+})()
+
+const FfiConverterTypeContractSigningRequest = (() => {
+  type TypeName = ContractSigningRequest
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        key: FfiConverterTypeContractKeyRequest.readFromCursor(c),
+        refund: FfiConverterTypePsbt.readFromCursor(c),
+        cets: FfiConverterSequenceTypePsbt.readFromCursor(c),
+        adaptorPoints: FfiConverterSequenceTypeAdaptorPoint.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypeContractKeyRequest.writeIntoCursor(value.key, c)
+      FfiConverterTypePsbt.writeIntoCursor(value.refund, c)
+      FfiConverterSequenceTypePsbt.writeIntoCursor(value.cets, c)
+      FfiConverterSequenceTypeAdaptorPoint.writeIntoCursor(value.adaptorPoints, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeContractKeyRequest.allocationSize(value.key) +
+        FfiConverterTypePsbt.allocationSize(value.refund) +
+        FfiConverterSequenceTypePsbt.allocationSize(value.cets) +
+        FfiConverterSequenceTypeAdaptorPoint.allocationSize(value.adaptorPoints)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type Amount = bigint
+// FfiConverter for Amount, a type alias for bigint.
+const FfiConverterTypeAmount = FfiConverterUInt64
+
+/**
+ * A wallet input this party signs in the funding PSBT.
+ */
+export type WalletInput = {
+  /**
+   * The input's index in the funding transaction.
+   */
+  inputIndex: number
+  inputSerialId: bigint
+  /**
+   * The amount the input spends.
+   */
+  value: Amount
+  /**
+   * The script the input spends.
+   */
+  scriptPubkey: ScriptBuf
+}
+
+/**
+ * Generated factory for {@link WalletInput} record objects.
+ */
+export const WalletInput = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<WalletInput, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<WalletInput>,
+  })
+})()
+
+const FfiConverterTypeWalletInput = (() => {
+  type TypeName = WalletInput
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        inputIndex: FfiConverterUInt32.readFromCursor(c),
+        inputSerialId: FfiConverterUInt64.readFromCursor(c),
+        value: FfiConverterTypeAmount.readFromCursor(c),
+        scriptPubkey: FfiConverterTypeScriptBuf.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterUInt32.writeIntoCursor(value.inputIndex, c)
+      FfiConverterUInt64.writeIntoCursor(value.inputSerialId, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.value, c)
+      FfiConverterTypeScriptBuf.writeIntoCursor(value.scriptPubkey, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterUInt32.allocationSize(value.inputIndex) +
+        FfiConverterUInt64.allocationSize(value.inputSerialId) +
+        FfiConverterTypeAmount.allocationSize(value.value) +
+        FfiConverterTypeScriptBuf.allocationSize(value.scriptPubkey)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * A splice input this party signs one half of, with its key of the previous
+ * contract.
+ */
+export type SpliceInput = {
+  /**
+   * The input's index in the funding transaction.
+   */
+  inputIndex: number
+  inputSerialId: bigint
+  /**
+   * The key that must sign: this party's key in the previous contract.
+   */
+  key: ContractKeyRequest
+}
+
+/**
+ * Generated factory for {@link SpliceInput} record objects.
+ */
+export const SpliceInput = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<SpliceInput, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<SpliceInput>,
+  })
+})()
+
+const FfiConverterTypeSpliceInput = (() => {
+  type TypeName = SpliceInput
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        inputIndex: FfiConverterUInt32.readFromCursor(c),
+        inputSerialId: FfiConverterUInt64.readFromCursor(c),
+        key: FfiConverterTypeContractKeyRequest.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterUInt32.writeIntoCursor(value.inputIndex, c)
+      FfiConverterUInt64.writeIntoCursor(value.inputSerialId, c)
+      FfiConverterTypeContractKeyRequest.writeIntoCursor(value.key, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterUInt32.allocationSize(value.inputIndex) +
+        FfiConverterUInt64.allocationSize(value.inputSerialId) +
+        FfiConverterTypeContractKeyRequest.allocationSize(value.key)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * The funding PSBT and the inputs of it this party signs.
+ */
+export type FundingSigningRequest = {
+  psbt: Psbt
+  walletInputs: Array<WalletInput>
+  /**
+   * Empty unless the offer splices a contract.
+   */
+  spliceInputs: Array<SpliceInput>
+}
+
+/**
+ * Generated factory for {@link FundingSigningRequest} record objects.
+ */
+export const FundingSigningRequest = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<FundingSigningRequest, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<FundingSigningRequest>,
+  })
+})()
+
+const FfiConverterTypeFundingSigningRequest = (() => {
+  type TypeName = FundingSigningRequest
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        psbt: FfiConverterTypePsbt.readFromCursor(c),
+        walletInputs: FfiConverterSequenceTypeWalletInput.readFromCursor(c),
+        spliceInputs: FfiConverterSequenceTypeSpliceInput.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypePsbt.writeIntoCursor(value.psbt, c)
+      FfiConverterSequenceTypeWalletInput.writeIntoCursor(value.walletInputs, c)
+      FfiConverterSequenceTypeSpliceInput.writeIntoCursor(value.spliceInputs, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypePsbt.allocationSize(value.psbt) +
+        FfiConverterSequenceTypeWalletInput.allocationSize(value.walletInputs) +
+        FfiConverterSequenceTypeSpliceInput.allocationSize(value.spliceInputs)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * What the accepting party signs to accept an offer.
+ */
+export type AcceptRequest = {
+  /**
+   * The party the request was made with, its omitted serial ids drawn.
+   * Store it: [`complete_accept`] needs these exact values.
+   */
+  party: ContractPartyParams
+  contract: ContractSigningRequest
+  /**
+   * This party's funding inputs. Sign them now, or leave them for
+   * [`finalize_request`].
+   */
+  funding: FundingSigningRequest
+}
+
+/**
+ * Generated factory for {@link AcceptRequest} record objects.
+ */
+export const AcceptRequest = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<AcceptRequest, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<AcceptRequest>,
+  })
+})()
+
+const FfiConverterTypeAcceptRequest = (() => {
+  type TypeName = AcceptRequest
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        party: FfiConverterTypeContractPartyParams.readFromCursor(c),
+        contract: FfiConverterTypeContractSigningRequest.readFromCursor(c),
+        funding: FfiConverterTypeFundingSigningRequest.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypeContractPartyParams.writeIntoCursor(value.party, c)
+      FfiConverterTypeContractSigningRequest.writeIntoCursor(value.contract, c)
+      FfiConverterTypeFundingSigningRequest.writeIntoCursor(value.funding, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeContractPartyParams.allocationSize(value.party) +
+        FfiConverterTypeContractSigningRequest.allocationSize(value.contract) +
+        FfiConverterTypeFundingSigningRequest.allocationSize(value.funding)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type AcceptMessage = Uint8Array
+// FfiConverter for AcceptMessage, a type alias for Uint8Array.
+const FfiConverterTypeAcceptMessage = FfiConverterUint8Array
+
+/**
+ * Typealias from the type name used in the UDL file to the custom type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type Transaction = BitcoinTransaction
+
+// FfiConverter for Transaction
+const FfiConverterTypeTransaction = (() => {
+  type TsType = Transaction
+  type FfiType = Uint8Array
+  const intermediateConverter = FfiConverterString
+  class FFIConverter implements FfiConverter<FfiType, TsType> {
+    lift(value: FfiType): TsType {
+      const intermediate = intermediateConverter.lift(value)
+      return BitcoinTransaction.fromHex(intermediate)
+    }
+    lower(value: TsType, alloc: RustBufferAllocator): FfiType {
+      const intermediate = value.toHex()
+      return intermediateConverter.lower(intermediate, alloc)
+    }
+    readFromCursor(c: Cursor): TsType {
+      const intermediate = intermediateConverter.readFromCursor(c)
+      return BitcoinTransaction.fromHex(intermediate)
+    }
+    writeIntoCursor(value: TsType, c: Cursor): void {
+      const intermediate = value.toHex()
+      intermediateConverter.writeIntoCursor(intermediate, c)
+    }
+    allocationSize(value: TsType): number {
+      const intermediate = value.toHex()
+      return intermediateConverter.allocationSize(intermediate)
+    }
+  }
+
+  return new FFIConverter()
+})()
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type Txid = string
+// FfiConverter for Txid, a type alias for string.
+const FfiConverterTypeTxid = FfiConverterString
+
+/**
+ * A contract's unsigned transactions.
+ */
+export type DlcTransactions = {
+  fund: Transaction
+  cets: Array<Transaction>
+  refund: Transaction
+  /**
+   * The txid of `fund`. Signing does not change it.
+   */
+  fundTxid: Txid
+  /**
+   * The index in `fund` of the 2-of-2 output every CET and the refund spend.
+   */
+  fundVout: number
+  /**
+   * The amount in that output.
+   */
+  fundValue: Amount
+  /**
+   * The 2-of-2 script that output pays to, as P2WSH.
+   */
+  fundingWitnessScript: ScriptBuf
+}
+
+/**
+ * Generated factory for {@link DlcTransactions} record objects.
+ */
+export const DlcTransactions = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<DlcTransactions, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<DlcTransactions>,
+  })
+})()
+
+const FfiConverterTypeDlcTransactions = (() => {
+  type TypeName = DlcTransactions
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        fund: FfiConverterTypeTransaction.readFromCursor(c),
+        cets: FfiConverterSequenceTypeTransaction.readFromCursor(c),
+        refund: FfiConverterTypeTransaction.readFromCursor(c),
+        fundTxid: FfiConverterTypeTxid.readFromCursor(c),
+        fundVout: FfiConverterUInt32.readFromCursor(c),
+        fundValue: FfiConverterTypeAmount.readFromCursor(c),
+        fundingWitnessScript: FfiConverterTypeScriptBuf.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypeTransaction.writeIntoCursor(value.fund, c)
+      FfiConverterSequenceTypeTransaction.writeIntoCursor(value.cets, c)
+      FfiConverterTypeTransaction.writeIntoCursor(value.refund, c)
+      FfiConverterTypeTxid.writeIntoCursor(value.fundTxid, c)
+      FfiConverterUInt32.writeIntoCursor(value.fundVout, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.fundValue, c)
+      FfiConverterTypeScriptBuf.writeIntoCursor(value.fundingWitnessScript, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeTransaction.allocationSize(value.fund) +
+        FfiConverterSequenceTypeTransaction.allocationSize(value.cets) +
+        FfiConverterTypeTransaction.allocationSize(value.refund) +
+        FfiConverterTypeTxid.allocationSize(value.fundTxid) +
+        FfiConverterUInt32.allocationSize(value.fundVout) +
+        FfiConverterTypeAmount.allocationSize(value.fundValue) +
+        FfiConverterTypeScriptBuf.allocationSize(value.fundingWitnessScript)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * An accepted offer.
+ */
+export type AcceptResult = {
+  /**
+   * The message to send to the offering party.
+   */
+  accept: AcceptMessage
+  /**
+   * The 32-byte id of the contract.
+   */
+  contractId: Uint8Array
+  transactions: DlcTransactions
+  /**
+   * The funding PSBT, with whatever funding inputs the accepting party has
+   * already signed.
+   */
+  fundingPsbt: Psbt
+}
+
+/**
+ * Generated factory for {@link AcceptResult} record objects.
+ */
+export const AcceptResult = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<AcceptResult, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<AcceptResult>,
+  })
+})()
+
+const FfiConverterTypeAcceptResult = (() => {
+  type TypeName = AcceptResult
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        accept: FfiConverterTypeAcceptMessage.readFromCursor(c),
+        contractId: FfiConverterUint8Array.readFromCursor(c),
+        transactions: FfiConverterTypeDlcTransactions.readFromCursor(c),
+        fundingPsbt: FfiConverterTypePsbt.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypeAcceptMessage.writeIntoCursor(value.accept, c)
+      FfiConverterUint8Array.writeIntoCursor(value.contractId, c)
+      FfiConverterTypeDlcTransactions.writeIntoCursor(value.transactions, c)
+      FfiConverterTypePsbt.writeIntoCursor(value.fundingPsbt, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeAcceptMessage.allocationSize(value.accept) +
+        FfiConverterUint8Array.allocationSize(value.contractId) +
+        FfiConverterTypeDlcTransactions.allocationSize(value.transactions) +
+        FfiConverterTypePsbt.allocationSize(value.fundingPsbt)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * A wallet coin funding a contract.
+ */
+export type TxInputInfo = {
+  txid: Txid
+  vout: number
+  /**
+   * The witness program of a P2SH-wrapped coin.
+   */
+  redeemScript?: ScriptBuf
+  maxWitnessLen: number
+  serialId: bigint
+}
+
+/**
+ * Generated factory for {@link TxInputInfo} record objects.
+ */
+export const TxInputInfo = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<TxInputInfo, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<TxInputInfo>,
+  })
+})()
+
+const FfiConverterTypeTxInputInfo = (() => {
+  type TypeName = TxInputInfo
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        txid: FfiConverterTypeTxid.readFromCursor(c),
+        vout: FfiConverterUInt32.readFromCursor(c),
+        redeemScript: FfiConverterOptionalTypeScriptBuf.readFromCursor(c),
+        maxWitnessLen: FfiConverterUInt32.readFromCursor(c),
+        serialId: FfiConverterUInt64.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypeTxid.writeIntoCursor(value.txid, c)
+      FfiConverterUInt32.writeIntoCursor(value.vout, c)
+      FfiConverterOptionalTypeScriptBuf.writeIntoCursor(value.redeemScript, c)
+      FfiConverterUInt32.writeIntoCursor(value.maxWitnessLen, c)
+      FfiConverterUInt64.writeIntoCursor(value.serialId, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeTxid.allocationSize(value.txid) +
+        FfiConverterUInt32.allocationSize(value.vout) +
+        FfiConverterOptionalTypeScriptBuf.allocationSize(value.redeemScript) +
+        FfiConverterUInt32.allocationSize(value.maxWitnessLen) +
+        FfiConverterUInt64.allocationSize(value.serialId)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * A previous contract's funding output funding a contract.
+ */
+export type DlcInputInfo = {
+  fundTx: Transaction
+  fundVout: number
+  localFundPubkey: PublicKey
+  remoteFundPubkey: PublicKey
+  fundAmount: Amount
+  maxWitnessLen: number
+  inputSerialId: bigint
+  /**
+   * The previous contract's 32-byte id.
+   */
+  contractId: Uint8Array
+}
+
+/**
+ * Generated factory for {@link DlcInputInfo} record objects.
+ */
+export const DlcInputInfo = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<DlcInputInfo, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<DlcInputInfo>,
+  })
+})()
+
+const FfiConverterTypeDlcInputInfo = (() => {
+  type TypeName = DlcInputInfo
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        fundTx: FfiConverterTypeTransaction.readFromCursor(c),
+        fundVout: FfiConverterUInt32.readFromCursor(c),
+        localFundPubkey: FfiConverterTypePublicKey.readFromCursor(c),
+        remoteFundPubkey: FfiConverterTypePublicKey.readFromCursor(c),
+        fundAmount: FfiConverterTypeAmount.readFromCursor(c),
+        maxWitnessLen: FfiConverterUInt32.readFromCursor(c),
+        inputSerialId: FfiConverterUInt64.readFromCursor(c),
+        contractId: FfiConverterUint8Array.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypeTransaction.writeIntoCursor(value.fundTx, c)
+      FfiConverterUInt32.writeIntoCursor(value.fundVout, c)
+      FfiConverterTypePublicKey.writeIntoCursor(value.localFundPubkey, c)
+      FfiConverterTypePublicKey.writeIntoCursor(value.remoteFundPubkey, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.fundAmount, c)
+      FfiConverterUInt32.writeIntoCursor(value.maxWitnessLen, c)
+      FfiConverterUInt64.writeIntoCursor(value.inputSerialId, c)
+      FfiConverterUint8Array.writeIntoCursor(value.contractId, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypeTransaction.allocationSize(value.fundTx) +
+        FfiConverterUInt32.allocationSize(value.fundVout) +
+        FfiConverterTypePublicKey.allocationSize(value.localFundPubkey) +
+        FfiConverterTypePublicKey.allocationSize(value.remoteFundPubkey) +
+        FfiConverterTypeAmount.allocationSize(value.fundAmount) +
+        FfiConverterUInt32.allocationSize(value.maxWitnessLen) +
+        FfiConverterUInt64.allocationSize(value.inputSerialId) +
+        FfiConverterUint8Array.allocationSize(value.contractId)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * One party's side of the transactions to build.
+ */
+export type PartyParams = {
+  fundPubkey: PublicKey
+  changeScriptPubkey: ScriptBuf
+  changeSerialId: bigint
+  payoutScriptPubkey: ScriptBuf
+  payoutSerialId: bigint
+  inputs: Array<TxInputInfo>
+  /**
+   * Previous contracts this party splices in.
+   */
+  dlcInputs: Array<DlcInputInfo>
+  /**
+   * The sum of every input's value.
+   */
+  inputAmount: Amount
+  collateral: Amount
+}
+
+/**
+ * Generated factory for {@link PartyParams} record objects.
+ */
+export const PartyParams = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<PartyParams, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<PartyParams>,
+  })
+})()
+
+const FfiConverterTypePartyParams = (() => {
+  type TypeName = PartyParams
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        fundPubkey: FfiConverterTypePublicKey.readFromCursor(c),
+        changeScriptPubkey: FfiConverterTypeScriptBuf.readFromCursor(c),
+        changeSerialId: FfiConverterUInt64.readFromCursor(c),
+        payoutScriptPubkey: FfiConverterTypeScriptBuf.readFromCursor(c),
+        payoutSerialId: FfiConverterUInt64.readFromCursor(c),
+        inputs: FfiConverterSequenceTypeTxInputInfo.readFromCursor(c),
+        dlcInputs: FfiConverterSequenceTypeDlcInputInfo.readFromCursor(c),
+        inputAmount: FfiConverterTypeAmount.readFromCursor(c),
+        collateral: FfiConverterTypeAmount.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypePublicKey.writeIntoCursor(value.fundPubkey, c)
+      FfiConverterTypeScriptBuf.writeIntoCursor(value.changeScriptPubkey, c)
+      FfiConverterUInt64.writeIntoCursor(value.changeSerialId, c)
+      FfiConverterTypeScriptBuf.writeIntoCursor(value.payoutScriptPubkey, c)
+      FfiConverterUInt64.writeIntoCursor(value.payoutSerialId, c)
+      FfiConverterSequenceTypeTxInputInfo.writeIntoCursor(value.inputs, c)
+      FfiConverterSequenceTypeDlcInputInfo.writeIntoCursor(value.dlcInputs, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.inputAmount, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.collateral, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypePublicKey.allocationSize(value.fundPubkey) +
+        FfiConverterTypeScriptBuf.allocationSize(value.changeScriptPubkey) +
+        FfiConverterUInt64.allocationSize(value.changeSerialId) +
+        FfiConverterTypeScriptBuf.allocationSize(value.payoutScriptPubkey) +
+        FfiConverterUInt64.allocationSize(value.payoutSerialId) +
+        FfiConverterSequenceTypeTxInputInfo.allocationSize(value.inputs) +
+        FfiConverterSequenceTypeDlcInputInfo.allocationSize(value.dlcInputs) +
+        FfiConverterTypeAmount.allocationSize(value.inputAmount) +
+        FfiConverterTypeAmount.allocationSize(value.collateral)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * What each party is paid in one outcome.
+ */
+export type Payout = {
+  offer: Amount
+  accept: Amount
+}
+
+/**
+ * Generated factory for {@link Payout} record objects.
+ */
+export const Payout = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<Payout, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<Payout>,
+  })
+})()
+
+const FfiConverterTypePayout = (() => {
+  type TypeName = Payout
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        offer: FfiConverterTypeAmount.readFromCursor(c),
+        accept: FfiConverterTypeAmount.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypeAmount.writeIntoCursor(value.offer, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.accept, c)
+    }
+    allocationSize(value: TypeName): number {
+      return FfiConverterTypeAmount.allocationSize(value.offer) + FfiConverterTypeAmount.allocationSize(value.accept)
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * The fee rule a contract's transactions are built with. The two differ only
+ * when one party funds the whole contract.
+ */
+export enum FeeRule {
+  /**
+   * The party funding the whole contract also pays the CET fee for the
+   * counterparty's payout output. The rule since ddk-dlc 2.0.0-rc.4, and
+   * the only one a new contract may be created with.
+   */
+  CounterpartyPayout,
+  /**
+   * The rule before ddk-dlc 2.0.0-rc.4: each party's CET fee prices only
+   * its own payout output. Use it only to rebuild a contract created under
+   * that rule, to settle or splice it.
+   */
+  OwnPayoutOnly,
+}
+
+const FfiConverterTypeFeeRule = (() => {
+  type TypeName = FeeRule
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      switch (c.readI32()) {
+        case 1:
+          return FeeRule.CounterpartyPayout
+        case 2:
+          return FeeRule.OwnPayoutOnly
+        default:
+          throw new UniffiInternalError.UnexpectedEnumCase()
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      switch (value) {
+        case FeeRule.CounterpartyPayout:
+          return c.writeI32(1)
+        case FeeRule.OwnPayoutOnly:
+          return c.writeI32(2)
+      }
+    }
+    allocationSize(value: TypeName): number {
+      return 4
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * Parameters for [`build_dlc_transactions`].
+ */
+export type BuildDlcTransactionsParams = {
+  offer: PartyParams
+  accept: PartyParams
+  /**
+   * One payout per CET, in CET order.
+   */
+  payouts: Array<Payout>
+  feeRatePerVb: bigint
+  fundLocktime: number
+  cetLocktime: number
+  refundLocktime: number
+  fundOutputSerialId: bigint
+  contractFlags: number
+  /**
+   * The current rule when omitted.
+   */
+  feeRule?: FeeRule
+}
+
+/**
+ * Generated factory for {@link BuildDlcTransactionsParams} record objects.
+ */
+export const BuildDlcTransactionsParams = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<BuildDlcTransactionsParams, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<BuildDlcTransactionsParams>,
+  })
+})()
+
+const FfiConverterTypeBuildDlcTransactionsParams = (() => {
+  type TypeName = BuildDlcTransactionsParams
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        offer: FfiConverterTypePartyParams.readFromCursor(c),
+        accept: FfiConverterTypePartyParams.readFromCursor(c),
+        payouts: FfiConverterSequenceTypePayout.readFromCursor(c),
+        feeRatePerVb: FfiConverterUInt64.readFromCursor(c),
+        fundLocktime: FfiConverterUInt32.readFromCursor(c),
+        cetLocktime: FfiConverterUInt32.readFromCursor(c),
+        refundLocktime: FfiConverterUInt32.readFromCursor(c),
+        fundOutputSerialId: FfiConverterUInt64.readFromCursor(c),
+        contractFlags: FfiConverterUInt8.readFromCursor(c),
+        feeRule: FfiConverterOptionalTypeFeeRule.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterTypePartyParams.writeIntoCursor(value.offer, c)
+      FfiConverterTypePartyParams.writeIntoCursor(value.accept, c)
+      FfiConverterSequenceTypePayout.writeIntoCursor(value.payouts, c)
+      FfiConverterUInt64.writeIntoCursor(value.feeRatePerVb, c)
+      FfiConverterUInt32.writeIntoCursor(value.fundLocktime, c)
+      FfiConverterUInt32.writeIntoCursor(value.cetLocktime, c)
+      FfiConverterUInt32.writeIntoCursor(value.refundLocktime, c)
+      FfiConverterUInt64.writeIntoCursor(value.fundOutputSerialId, c)
+      FfiConverterUInt8.writeIntoCursor(value.contractFlags, c)
+      FfiConverterOptionalTypeFeeRule.writeIntoCursor(value.feeRule, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterTypePartyParams.allocationSize(value.offer) +
+        FfiConverterTypePartyParams.allocationSize(value.accept) +
+        FfiConverterSequenceTypePayout.allocationSize(value.payouts) +
+        FfiConverterUInt64.allocationSize(value.feeRatePerVb) +
+        FfiConverterUInt32.allocationSize(value.fundLocktime) +
+        FfiConverterUInt32.allocationSize(value.cetLocktime) +
+        FfiConverterUInt32.allocationSize(value.refundLocktime) +
+        FfiConverterUInt64.allocationSize(value.fundOutputSerialId) +
+        FfiConverterUInt8.allocationSize(value.contractFlags) +
+        FfiConverterOptionalTypeFeeRule.allocationSize(value.feeRule)
+      )
+    }
+  }
+  return new FFIConverter()
+})()
+
+/**
+ * CETs and the adaptor signatures to make or check over them.
+ */
+export type CetAdaptors = {
+  cets: Array<Transaction>
+  /**
+   * One entry per adaptor signature, in signature order.
+   */
+  points: Array<AdaptorPoint>
+  /**
+   * The 2-of-2 script of the funding output the CETs spend.
+   */
+  fundingWitnessScript: ScriptBuf
+  /**
+   * The amount in that output.
+   */
+  fundValue: Amount
+}
+
+/**
+ * Generated factory for {@link CetAdaptors} record objects.
+ */
+export const CetAdaptors = (() => {
+  const defaults = () => ({})
+  const create = (() => {
+    return uniffiCreateRecord<CetAdaptors, ReturnType<typeof defaults>>(defaults)
+  })()
+  return Object.freeze({
+    create,
+    new: create,
+    defaults: () => Object.freeze(defaults()) as Partial<CetAdaptors>,
+  })
+})()
+
+const FfiConverterTypeCetAdaptors = (() => {
+  type TypeName = CetAdaptors
+  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
+    readFromCursor(c: Cursor): TypeName {
+      return {
+        cets: FfiConverterSequenceTypeTransaction.readFromCursor(c),
+        points: FfiConverterSequenceTypeAdaptorPoint.readFromCursor(c),
+        fundingWitnessScript: FfiConverterTypeScriptBuf.readFromCursor(c),
+        fundValue: FfiConverterTypeAmount.readFromCursor(c),
+      }
+    }
+    writeIntoCursor(value: TypeName, c: Cursor): void {
+      FfiConverterSequenceTypeTransaction.writeIntoCursor(value.cets, c)
+      FfiConverterSequenceTypeAdaptorPoint.writeIntoCursor(value.points, c)
+      FfiConverterTypeScriptBuf.writeIntoCursor(value.fundingWitnessScript, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.fundValue, c)
+    }
+    allocationSize(value: TypeName): number {
+      return (
+        FfiConverterSequenceTypeTransaction.allocationSize(value.cets) +
+        FfiConverterSequenceTypeAdaptorPoint.allocationSize(value.points) +
+        FfiConverterTypeScriptBuf.allocationSize(value.fundingWitnessScript) +
+        FfiConverterTypeAmount.allocationSize(value.fundValue)
       )
     }
   }
@@ -2401,25 +2274,25 @@ const FfiConverterTypeContractKeyRequest = (() => {
  */
 export type PayoutRow = {
   /**
-   * The outcome label (enum contracts only; `None` for numeric).
+   * The outcome label (enum contracts only).
    */
   outcome?: string
   /**
-   * Inclusive start of the outcome range (numeric contracts only; `None` for enum).
+   * Inclusive start of the outcome range (numeric contracts only).
    */
   rangeStart?: bigint
   /**
-   * Inclusive end of the outcome range (numeric contracts only; `None` for enum).
+   * Inclusive end of the outcome range (numeric contracts only).
    */
   rangeEnd?: bigint
   /**
    * The payout to the offering party, in satoshis.
    */
-  offerPayoutSats: bigint
+  offerPayoutSats: Amount
   /**
    * The payout to the accepting party, in satoshis.
    */
-  acceptPayoutSats: bigint
+  acceptPayoutSats: Amount
 }
 
 /**
@@ -2445,24 +2318,24 @@ const FfiConverterTypePayoutRow = (() => {
         outcome: FfiConverterOptionalString.readFromCursor(c),
         rangeStart: FfiConverterOptionalUInt64.readFromCursor(c),
         rangeEnd: FfiConverterOptionalUInt64.readFromCursor(c),
-        offerPayoutSats: FfiConverterUInt64.readFromCursor(c),
-        acceptPayoutSats: FfiConverterUInt64.readFromCursor(c),
+        offerPayoutSats: FfiConverterTypeAmount.readFromCursor(c),
+        acceptPayoutSats: FfiConverterTypeAmount.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
       FfiConverterOptionalString.writeIntoCursor(value.outcome, c)
       FfiConverterOptionalUInt64.writeIntoCursor(value.rangeStart, c)
       FfiConverterOptionalUInt64.writeIntoCursor(value.rangeEnd, c)
-      FfiConverterUInt64.writeIntoCursor(value.offerPayoutSats, c)
-      FfiConverterUInt64.writeIntoCursor(value.acceptPayoutSats, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.offerPayoutSats, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.acceptPayoutSats, c)
     }
     allocationSize(value: TypeName): number {
       return (
         FfiConverterOptionalString.allocationSize(value.outcome) +
         FfiConverterOptionalUInt64.allocationSize(value.rangeStart) +
         FfiConverterOptionalUInt64.allocationSize(value.rangeEnd) +
-        FfiConverterUInt64.allocationSize(value.offerPayoutSats) +
-        FfiConverterUInt64.allocationSize(value.acceptPayoutSats)
+        FfiConverterTypeAmount.allocationSize(value.offerPayoutSats) +
+        FfiConverterTypeAmount.allocationSize(value.acceptPayoutSats)
       )
     }
   }
@@ -2470,13 +2343,13 @@ const FfiConverterTypePayoutRow = (() => {
 })()
 
 /**
- * A contract's payouts, derived from its `ContractInfo`, for display as a table.
+ * A contract's payouts, for display as a table.
  */
 export type ContractPayouts = {
   /**
    * Total collateral (offer + accept), in satoshis.
    */
-  totalCollateralSats: bigint
+  totalCollateralSats: Amount
   /**
    * `true` for enum contracts (rows are labeled outcomes); `false` for numeric
    * contracts (rows are outcome ranges).
@@ -2508,19 +2381,19 @@ const FfiConverterTypeContractPayouts = (() => {
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        totalCollateralSats: FfiConverterUInt64.readFromCursor(c),
+        totalCollateralSats: FfiConverterTypeAmount.readFromCursor(c),
         isEnum: FfiConverterBool.readFromCursor(c),
         rows: FfiConverterSequenceTypePayoutRow.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUInt64.writeIntoCursor(value.totalCollateralSats, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.totalCollateralSats, c)
       FfiConverterBool.writeIntoCursor(value.isEnum, c)
       FfiConverterSequenceTypePayoutRow.writeIntoCursor(value.rows, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUInt64.allocationSize(value.totalCollateralSats) +
+        FfiConverterTypeAmount.allocationSize(value.totalCollateralSats) +
         FfiConverterBool.allocationSize(value.isEnum) +
         FfiConverterSequenceTypePayoutRow.allocationSize(value.rows)
       )
@@ -2530,17 +2403,35 @@ const FfiConverterTypeContractPayouts = (() => {
 })()
 
 /**
- * A signer's answer to a [`SigningRequest`]'s refund and CETs.
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type Signature = Uint8Array
+// FfiConverter for Signature, a type alias for Uint8Array.
+const FfiConverterTypeSignature = FfiConverterUint8Array
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type AdaptorSignature = Uint8Array
+// FfiConverter for AdaptorSignature, a type alias for Uint8Array.
+const FfiConverterTypeAdaptorSignature = FfiConverterUint8Array
+
+/**
+ * A signer's answer to a [`ContractSigningRequest`].
  */
 export type ContractSignatures = {
   /**
-   * The 64-byte compact (R‖S) ECDSA signature of the refund, SIGHASH_ALL.
+   * The 64-byte compact (R‖S) signature of the refund, SIGHASH_ALL. A PSBT
+   * signer's `partialSig` is this in DER with a sighash byte:
+   * `script.signature.decode(partialSig.signature).signature`.
    */
-  refundSignature: Uint8Array
+  refundSignature: Signature
   /**
-   * The 162-byte ECDSA adaptor signatures, in the request's `cets` order.
+   * The 162-byte adaptor signatures, one per `adaptor_points` entry.
    */
-  cetAdaptorSignatures: Array<Uint8Array>
+  cetAdaptorSignatures: Array<AdaptorSignature>
 }
 
 /**
@@ -2563,18 +2454,18 @@ const FfiConverterTypeContractSignatures = (() => {
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        refundSignature: FfiConverterUint8Array.readFromCursor(c),
-        cetAdaptorSignatures: FfiConverterSequenceBytes.readFromCursor(c),
+        refundSignature: FfiConverterTypeSignature.readFromCursor(c),
+        cetAdaptorSignatures: FfiConverterSequenceTypeAdaptorSignature.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.refundSignature, c)
-      FfiConverterSequenceBytes.writeIntoCursor(value.cetAdaptorSignatures, c)
+      FfiConverterTypeSignature.writeIntoCursor(value.refundSignature, c)
+      FfiConverterSequenceTypeAdaptorSignature.writeIntoCursor(value.cetAdaptorSignatures, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUint8Array.allocationSize(value.refundSignature) +
-        FfiConverterSequenceBytes.allocationSize(value.cetAdaptorSignatures)
+        FfiConverterTypeSignature.allocationSize(value.refundSignature) +
+        FfiConverterSequenceTypeAdaptorSignature.allocationSize(value.cetAdaptorSignatures)
       )
     }
   }
@@ -2582,7 +2473,15 @@ const FfiConverterTypeContractSignatures = (() => {
 })()
 
 /**
- * Parameters for [`create_offer`] (mirrors [`ddk::contract::CreateOfferParams`]).
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type ContractInfo = Uint8Array
+// FfiConverter for ContractInfo, a type alias for Uint8Array.
+const FfiConverterTypeContractInfo = FfiConverterUint8Array
+
+/**
+ * Parameters for [`create_offer`].
  */
 export type CreateOfferParams = {
   /**
@@ -2590,28 +2489,22 @@ export type CreateOfferParams = {
    */
   chainHash: Uint8Array
   /**
-   * The 32-byte temporary contract id; randomly generated when `None`.
+   * The 32-byte temporary contract id; drawn at random when omitted.
    */
   temporaryContractId?: Uint8Array
   /**
-   * The contract payout and oracle information, wire-encoded `ContractInfo`.
+   * The contract's payouts and oracles.
    */
-  contractInfo: Uint8Array
+  contractInfo: ContractInfo
   /**
    * The collateral, in satoshis, contributed by the offering party.
    */
-  offerCollateralSats: bigint
-  /**
-   * The offering party's Bitcoin-level contract data.
-   */
+  offerCollateralSats: Amount
   party: ContractPartyParams
   /**
-   * Serial id ordering the funding output; randomly generated when `None`.
+   * Orders the funding output; drawn at random when omitted.
    */
   fundOutputSerialId?: bigint
-  /**
-   * The fee rate, in satoshis per virtual byte.
-   */
   feeRatePerVb: bigint
   /**
    * The earliest time CETs can be broadcast; not after the closest oracle
@@ -2651,8 +2544,8 @@ const FfiConverterTypeCreateOfferParams = (() => {
       return {
         chainHash: FfiConverterUint8Array.readFromCursor(c),
         temporaryContractId: FfiConverterOptionalBytes.readFromCursor(c),
-        contractInfo: FfiConverterUint8Array.readFromCursor(c),
-        offerCollateralSats: FfiConverterUInt64.readFromCursor(c),
+        contractInfo: FfiConverterTypeContractInfo.readFromCursor(c),
+        offerCollateralSats: FfiConverterTypeAmount.readFromCursor(c),
         party: FfiConverterTypeContractPartyParams.readFromCursor(c),
         fundOutputSerialId: FfiConverterOptionalUInt64.readFromCursor(c),
         feeRatePerVb: FfiConverterUInt64.readFromCursor(c),
@@ -2664,8 +2557,8 @@ const FfiConverterTypeCreateOfferParams = (() => {
     writeIntoCursor(value: TypeName, c: Cursor): void {
       FfiConverterUint8Array.writeIntoCursor(value.chainHash, c)
       FfiConverterOptionalBytes.writeIntoCursor(value.temporaryContractId, c)
-      FfiConverterUint8Array.writeIntoCursor(value.contractInfo, c)
-      FfiConverterUInt64.writeIntoCursor(value.offerCollateralSats, c)
+      FfiConverterTypeContractInfo.writeIntoCursor(value.contractInfo, c)
+      FfiConverterTypeAmount.writeIntoCursor(value.offerCollateralSats, c)
       FfiConverterTypeContractPartyParams.writeIntoCursor(value.party, c)
       FfiConverterOptionalUInt64.writeIntoCursor(value.fundOutputSerialId, c)
       FfiConverterUInt64.writeIntoCursor(value.feeRatePerVb, c)
@@ -2677,8 +2570,8 @@ const FfiConverterTypeCreateOfferParams = (() => {
       return (
         FfiConverterUint8Array.allocationSize(value.chainHash) +
         FfiConverterOptionalBytes.allocationSize(value.temporaryContractId) +
-        FfiConverterUint8Array.allocationSize(value.contractInfo) +
-        FfiConverterUInt64.allocationSize(value.offerCollateralSats) +
+        FfiConverterTypeContractInfo.allocationSize(value.contractInfo) +
+        FfiConverterTypeAmount.allocationSize(value.offerCollateralSats) +
         FfiConverterTypeContractPartyParams.allocationSize(value.party) +
         FfiConverterOptionalUInt64.allocationSize(value.fundOutputSerialId) +
         FfiConverterUInt64.allocationSize(value.feeRatePerVb) +
@@ -2691,119 +2584,83 @@ const FfiConverterTypeCreateOfferParams = (() => {
   return new FFIConverter()
 })()
 
-export type DlcInputInfo = {
-  fundTx: Transaction
-  fundVout: number
-  localFundPubkey: Uint8Array
-  remoteFundPubkey: Uint8Array
-  fundAmount: bigint
-  maxWitnessLen: number
-  inputSerialId: bigint
-  contractId: Uint8Array
-}
-
 /**
- * Generated factory for {@link DlcInputInfo} record objects.
+ * A coin to fund a contract with. Only the first two fields are needed for a
+ * P2WPKH coin.
  */
-export const DlcInputInfo = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<DlcInputInfo, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<DlcInputInfo>,
-  })
-})()
-
-const FfiConverterTypeDlcInputInfo = (() => {
-  type TypeName = DlcInputInfo
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        fundTx: FfiConverterTypeTransaction.readFromCursor(c),
-        fundVout: FfiConverterUInt32.readFromCursor(c),
-        localFundPubkey: FfiConverterUint8Array.readFromCursor(c),
-        remoteFundPubkey: FfiConverterUint8Array.readFromCursor(c),
-        fundAmount: FfiConverterUInt64.readFromCursor(c),
-        maxWitnessLen: FfiConverterUInt32.readFromCursor(c),
-        inputSerialId: FfiConverterUInt64.readFromCursor(c),
-        contractId: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterTypeTransaction.writeIntoCursor(value.fundTx, c)
-      FfiConverterUInt32.writeIntoCursor(value.fundVout, c)
-      FfiConverterUint8Array.writeIntoCursor(value.localFundPubkey, c)
-      FfiConverterUint8Array.writeIntoCursor(value.remoteFundPubkey, c)
-      FfiConverterUInt64.writeIntoCursor(value.fundAmount, c)
-      FfiConverterUInt32.writeIntoCursor(value.maxWitnessLen, c)
-      FfiConverterUInt64.writeIntoCursor(value.inputSerialId, c)
-      FfiConverterUint8Array.writeIntoCursor(value.contractId, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterTypeTransaction.allocationSize(value.fundTx) +
-        FfiConverterUInt32.allocationSize(value.fundVout) +
-        FfiConverterUint8Array.allocationSize(value.localFundPubkey) +
-        FfiConverterUint8Array.allocationSize(value.remoteFundPubkey) +
-        FfiConverterUInt64.allocationSize(value.fundAmount) +
-        FfiConverterUInt32.allocationSize(value.maxWitnessLen) +
-        FfiConverterUInt64.allocationSize(value.inputSerialId) +
-        FfiConverterUint8Array.allocationSize(value.contractId)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * A signer's half of one splice (DLC) input's 2-of-2.
- */
-export type DlcInputSignature = {
+export type FundingInputParams = {
   /**
-   * The funding transaction input index, from the request's
-   * `dlc_inputs`.
+   * The transaction that created the coin.
    */
-  inputIndex: number
+  previousTransaction: Transaction
   /**
-   * The 64-byte compact (R‖S) ECDSA signature, SIGHASH_ALL.
+   * The coin's output index in that transaction.
    */
-  signature: Uint8Array
+  vout: number
+  /**
+   * Orders the input in the funding transaction; drawn at random when
+   * omitted.
+   */
+  inputSerialId?: bigint
+  /**
+   * `0xffffffff` when omitted.
+   */
+  sequence?: number
+  /**
+   * The longest witness that will spend the coin, which the funding fee is
+   * computed from. That of a P2WPKH spend, 108, when omitted.
+   */
+  maxWitnessLen?: number
+  /**
+   * The witness program of a P2SH-wrapped coin.
+   */
+  redeemScript?: ScriptBuf
 }
 
 /**
- * Generated factory for {@link DlcInputSignature} record objects.
+ * Generated factory for {@link FundingInputParams} record objects.
  */
-export const DlcInputSignature = (() => {
+export const FundingInputParams = (() => {
   const defaults = () => ({})
   const create = (() => {
-    return uniffiCreateRecord<DlcInputSignature, ReturnType<typeof defaults>>(defaults)
+    return uniffiCreateRecord<FundingInputParams, ReturnType<typeof defaults>>(defaults)
   })()
   return Object.freeze({
     create,
     new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<DlcInputSignature>,
+    defaults: () => Object.freeze(defaults()) as Partial<FundingInputParams>,
   })
 })()
 
-const FfiConverterTypeDlcInputSignature = (() => {
-  type TypeName = DlcInputSignature
+const FfiConverterTypeFundingInputParams = (() => {
+  type TypeName = FundingInputParams
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        inputIndex: FfiConverterUInt32.readFromCursor(c),
-        signature: FfiConverterUint8Array.readFromCursor(c),
+        previousTransaction: FfiConverterTypeTransaction.readFromCursor(c),
+        vout: FfiConverterUInt32.readFromCursor(c),
+        inputSerialId: FfiConverterOptionalUInt64.readFromCursor(c),
+        sequence: FfiConverterOptionalUInt32.readFromCursor(c),
+        maxWitnessLen: FfiConverterOptionalUInt16.readFromCursor(c),
+        redeemScript: FfiConverterOptionalTypeScriptBuf.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUInt32.writeIntoCursor(value.inputIndex, c)
-      FfiConverterUint8Array.writeIntoCursor(value.signature, c)
+      FfiConverterTypeTransaction.writeIntoCursor(value.previousTransaction, c)
+      FfiConverterUInt32.writeIntoCursor(value.vout, c)
+      FfiConverterOptionalUInt64.writeIntoCursor(value.inputSerialId, c)
+      FfiConverterOptionalUInt32.writeIntoCursor(value.sequence, c)
+      FfiConverterOptionalUInt16.writeIntoCursor(value.maxWitnessLen, c)
+      FfiConverterOptionalTypeScriptBuf.writeIntoCursor(value.redeemScript, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUInt32.allocationSize(value.inputIndex) + FfiConverterUint8Array.allocationSize(value.signature)
+        FfiConverterTypeTransaction.allocationSize(value.previousTransaction) +
+        FfiConverterUInt32.allocationSize(value.vout) +
+        FfiConverterOptionalUInt64.allocationSize(value.inputSerialId) +
+        FfiConverterOptionalUInt32.allocationSize(value.sequence) +
+        FfiConverterOptionalUInt16.allocationSize(value.maxWitnessLen) +
+        FfiConverterOptionalTypeScriptBuf.allocationSize(value.redeemScript)
       )
     }
   }
@@ -2811,65 +2668,22 @@ const FfiConverterTypeDlcInputSignature = (() => {
 })()
 
 /**
- * A splice input's signing identity, read from the offer. No previous
- * contract data needs to be supplied by the caller.
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
  */
-export type DlcInputSigningRequest = {
-  inputIndex: number
-  key: ContractKeyRequest
-}
+export type OracleAttestation = Uint8Array
+// FfiConverter for OracleAttestation, a type alias for Uint8Array.
+const FfiConverterTypeOracleAttestation = FfiConverterUint8Array
 
 /**
- * Generated factory for {@link DlcInputSigningRequest} record objects.
- */
-export const DlcInputSigningRequest = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<DlcInputSigningRequest, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<DlcInputSigningRequest>,
-  })
-})()
-
-const FfiConverterTypeDlcInputSigningRequest = (() => {
-  type TypeName = DlcInputSigningRequest
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        inputIndex: FfiConverterUInt32.readFromCursor(c),
-        key: FfiConverterTypeContractKeyRequest.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUInt32.writeIntoCursor(value.inputIndex, c)
-      FfiConverterTypeContractKeyRequest.writeIntoCursor(value.key, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUInt32.allocationSize(value.inputIndex) +
-        FfiConverterTypeContractKeyRequest.allocationSize(value.key)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * An oracle attestation paired with the position of the oracle that produced it
- * in the contract's announcements, for [`contract_cet_transaction`].
+ * An oracle's attestation and which of the contract's oracles it is.
  */
 export type OracleAttestationRef = {
   /**
    * The index of the attesting oracle in the contract info's announcements.
    */
   oracleIndex: number
-  /**
-   * The wire-encoded `OracleAttestation`.
-   */
-  attestation: Uint8Array
+  attestation: OracleAttestation
 }
 
 /**
@@ -2893,343 +2707,63 @@ const FfiConverterTypeOracleAttestationRef = (() => {
     readFromCursor(c: Cursor): TypeName {
       return {
         oracleIndex: FfiConverterUInt32.readFromCursor(c),
-        attestation: FfiConverterUint8Array.readFromCursor(c),
+        attestation: FfiConverterTypeOracleAttestation.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
       FfiConverterUInt32.writeIntoCursor(value.oracleIndex, c)
-      FfiConverterUint8Array.writeIntoCursor(value.attestation, c)
+      FfiConverterTypeOracleAttestation.writeIntoCursor(value.attestation, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUInt32.allocationSize(value.oracleIndex) + FfiConverterUint8Array.allocationSize(value.attestation)
+        FfiConverterUInt32.allocationSize(value.oracleIndex) +
+        FfiConverterTypeOracleAttestation.allocationSize(value.attestation)
       )
     }
   }
   return new FFIConverter()
 })()
 
-export type OracleInfo = {
-  publicKey: Uint8Array
-  nonces: Array<Uint8Array>
+/**
+ * What the offering party signs to answer an accept.
+ */
+export type SignRequest = {
+  contract: ContractSigningRequest
+  funding: FundingSigningRequest
 }
 
 /**
- * Generated factory for {@link OracleInfo} record objects.
+ * Generated factory for {@link SignRequest} record objects.
  */
-export const OracleInfo = (() => {
+export const SignRequest = (() => {
   const defaults = () => ({})
   const create = (() => {
-    return uniffiCreateRecord<OracleInfo, ReturnType<typeof defaults>>(defaults)
+    return uniffiCreateRecord<SignRequest, ReturnType<typeof defaults>>(defaults)
   })()
   return Object.freeze({
     create,
     new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<OracleInfo>,
+    defaults: () => Object.freeze(defaults()) as Partial<SignRequest>,
   })
 })()
 
-const FfiConverterTypeOracleInfo = (() => {
-  type TypeName = OracleInfo
+const FfiConverterTypeSignRequest = (() => {
+  type TypeName = SignRequest
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        publicKey: FfiConverterUint8Array.readFromCursor(c),
-        nonces: FfiConverterSequenceBytes.readFromCursor(c),
+        contract: FfiConverterTypeContractSigningRequest.readFromCursor(c),
+        funding: FfiConverterTypeFundingSigningRequest.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.publicKey, c)
-      FfiConverterSequenceBytes.writeIntoCursor(value.nonces, c)
+      FfiConverterTypeContractSigningRequest.writeIntoCursor(value.contract, c)
+      FfiConverterTypeFundingSigningRequest.writeIntoCursor(value.funding, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUint8Array.allocationSize(value.publicKey) + FfiConverterSequenceBytes.allocationSize(value.nonces)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type TxInputInfo = {
-  txid: string
-  vout: number
-  scriptSig: Uint8Array
-  maxWitnessLength: number
-  serialId: bigint
-}
-
-/**
- * Generated factory for {@link TxInputInfo} record objects.
- */
-export const TxInputInfo = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<TxInputInfo, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<TxInputInfo>,
-  })
-})()
-
-const FfiConverterTypeTxInputInfo = (() => {
-  type TypeName = TxInputInfo
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        txid: FfiConverterString.readFromCursor(c),
-        vout: FfiConverterUInt32.readFromCursor(c),
-        scriptSig: FfiConverterUint8Array.readFromCursor(c),
-        maxWitnessLength: FfiConverterUInt32.readFromCursor(c),
-        serialId: FfiConverterUInt64.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterString.writeIntoCursor(value.txid, c)
-      FfiConverterUInt32.writeIntoCursor(value.vout, c)
-      FfiConverterUint8Array.writeIntoCursor(value.scriptSig, c)
-      FfiConverterUInt32.writeIntoCursor(value.maxWitnessLength, c)
-      FfiConverterUInt64.writeIntoCursor(value.serialId, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterString.allocationSize(value.txid) +
-        FfiConverterUInt32.allocationSize(value.vout) +
-        FfiConverterUint8Array.allocationSize(value.scriptSig) +
-        FfiConverterUInt32.allocationSize(value.maxWitnessLength) +
-        FfiConverterUInt64.allocationSize(value.serialId)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type PartyParams = {
-  fundPubkey: Uint8Array
-  changeScriptPubkey: Uint8Array
-  changeSerialId: bigint
-  payoutScriptPubkey: Uint8Array
-  payoutSerialId: bigint
-  inputs: Array<TxInputInfo>
-  inputAmount: bigint
-  collateral: bigint
-  dlcInputs: Array<DlcInputInfo>
-}
-
-/**
- * Generated factory for {@link PartyParams} record objects.
- */
-export const PartyParams = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<PartyParams, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<PartyParams>,
-    changeOutputAndFees(self_: PartyParams, feeRate: bigint): ChangeOutputAndFees {
-      const __rb: Uint8Array = uniffiCaller.rustCallWithError(
-        /*liftError:*/ FfiConverterTypeDLCError.lift.bind(FfiConverterTypeDLCError),
-        /*caller:*/ (callStatus) => {
-          return nativeModule().uniffi_ddk_ffi_fn_method_partyparams_change_output_and_fees(
-            FfiConverterTypePartyParams.lower(self_, nativeModule().rustbuffer_alloc),
-            FfiConverterUInt64.lower(feeRate, nativeModule().rustbuffer_alloc),
-            callStatus,
-          )
-        },
-        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
-      )
-      try {
-        return FfiConverterTypeChangeOutputAndFees.lift(__rb)
-      } finally {
-        nativeModule().rustbuffer_free(__rb)
-      }
-    },
-  })
-})()
-
-const FfiConverterTypePartyParams = (() => {
-  type TypeName = PartyParams
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        fundPubkey: FfiConverterUint8Array.readFromCursor(c),
-        changeScriptPubkey: FfiConverterUint8Array.readFromCursor(c),
-        changeSerialId: FfiConverterUInt64.readFromCursor(c),
-        payoutScriptPubkey: FfiConverterUint8Array.readFromCursor(c),
-        payoutSerialId: FfiConverterUInt64.readFromCursor(c),
-        inputs: FfiConverterSequenceTypeTxInputInfo.readFromCursor(c),
-        inputAmount: FfiConverterUInt64.readFromCursor(c),
-        collateral: FfiConverterUInt64.readFromCursor(c),
-        dlcInputs: FfiConverterSequenceTypeDlcInputInfo.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.fundPubkey, c)
-      FfiConverterUint8Array.writeIntoCursor(value.changeScriptPubkey, c)
-      FfiConverterUInt64.writeIntoCursor(value.changeSerialId, c)
-      FfiConverterUint8Array.writeIntoCursor(value.payoutScriptPubkey, c)
-      FfiConverterUInt64.writeIntoCursor(value.payoutSerialId, c)
-      FfiConverterSequenceTypeTxInputInfo.writeIntoCursor(value.inputs, c)
-      FfiConverterUInt64.writeIntoCursor(value.inputAmount, c)
-      FfiConverterUInt64.writeIntoCursor(value.collateral, c)
-      FfiConverterSequenceTypeDlcInputInfo.writeIntoCursor(value.dlcInputs, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUint8Array.allocationSize(value.fundPubkey) +
-        FfiConverterUint8Array.allocationSize(value.changeScriptPubkey) +
-        FfiConverterUInt64.allocationSize(value.changeSerialId) +
-        FfiConverterUint8Array.allocationSize(value.payoutScriptPubkey) +
-        FfiConverterUInt64.allocationSize(value.payoutSerialId) +
-        FfiConverterSequenceTypeTxInputInfo.allocationSize(value.inputs) +
-        FfiConverterUInt64.allocationSize(value.inputAmount) +
-        FfiConverterUInt64.allocationSize(value.collateral) +
-        FfiConverterSequenceTypeDlcInputInfo.allocationSize(value.dlcInputs)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type Payout = {
-  offer: bigint
-  accept: bigint
-}
-
-/**
- * Generated factory for {@link Payout} record objects.
- */
-export const Payout = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<Payout, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<Payout>,
-  })
-})()
-
-const FfiConverterTypePayout = (() => {
-  type TypeName = Payout
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        offer: FfiConverterUInt64.readFromCursor(c),
-        accept: FfiConverterUInt64.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUInt64.writeIntoCursor(value.offer, c)
-      FfiConverterUInt64.writeIntoCursor(value.accept, c)
-    }
-    allocationSize(value: TypeName): number {
-      return FfiConverterUInt64.allocationSize(value.offer) + FfiConverterUInt64.allocationSize(value.accept)
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * Serializable preparation state. Preserve both messages exactly; signatures
- * are verified against the transactions reconstructed from them on completion.
- */
-export type SigningContext = {
-  offer: Uint8Array
-  accept: Uint8Array
-}
-
-/**
- * Generated factory for {@link SigningContext} record objects.
- */
-export const SigningContext = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<SigningContext, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<SigningContext>,
-  })
-})()
-
-const FfiConverterTypeSigningContext = (() => {
-  type TypeName = SigningContext
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        offer: FfiConverterUint8Array.readFromCursor(c),
-        accept: FfiConverterUint8Array.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.offer, c)
-      FfiConverterUint8Array.writeIntoCursor(value.accept, c)
-    }
-    allocationSize(value: TypeName): number {
-      return FfiConverterUint8Array.allocationSize(value.offer) + FfiConverterUint8Array.allocationSize(value.accept)
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * This party's half of every splice (DLC) input: part of each
- * [`SigningRequest`], and what [`prepare_finalize_sign`] returns to the
- * accepting party once the offerer's sign message has been verified.
- */
-export type SpliceSigningRequest = {
-  /**
-   * The funding transaction as a PSBT. Splice (DLC) inputs carry their
-   * `witness_utxo` and 2-of-2 `witness_script` here, unlike in
-   * `create_funding_psbt`, so a signer can produce this party's half.
-   */
-  fundingPsbt: Uint8Array
-  /**
-   * The funding transaction input indexes of the splice (DLC) inputs this
-   * party signs a half of. Empty unless the offer splices a contract.
-   */
-  dlcInputs: Array<DlcInputSigningRequest>
-}
-
-/**
- * Generated factory for {@link SpliceSigningRequest} record objects.
- */
-export const SpliceSigningRequest = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<SpliceSigningRequest, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<SpliceSigningRequest>,
-  })
-})()
-
-const FfiConverterTypeSpliceSigningRequest = (() => {
-  type TypeName = SpliceSigningRequest
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        fundingPsbt: FfiConverterUint8Array.readFromCursor(c),
-        dlcInputs: FfiConverterSequenceTypeDlcInputSigningRequest.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.fundingPsbt, c)
-      FfiConverterSequenceTypeDlcInputSigningRequest.writeIntoCursor(value.dlcInputs, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterUint8Array.allocationSize(value.fundingPsbt) +
-        FfiConverterSequenceTypeDlcInputSigningRequest.allocationSize(value.dlcInputs)
+        FfiConverterTypeContractSigningRequest.allocationSize(value.contract) +
+        FfiConverterTypeFundingSigningRequest.allocationSize(value.funding)
       )
     }
   }
@@ -3237,129 +2771,25 @@ const FfiConverterTypeSpliceSigningRequest = (() => {
 })()
 
 /**
- * Everything one party signs with its contract key in one step.
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
  */
-export type SigningRequest = {
-  /**
-   * The key every refund and CET signature must verify against: this
-   * party's funding public key, with the offer's temporary id and the
-   * contract id, all from the messages.
-   */
-  key: ContractKeyRequest
-  /**
-   * The refund transaction as a PSBT spending the 2-of-2 funding output,
-   * with its `witness_utxo` and `witness_script` set.
-   */
-  refundPsbt: Uint8Array
-  /**
-   * One entry per adaptor signature, in the order they are returned.
-   */
-  cets: Array<CetSigningRequest>
-  /**
-   * This party's halves of the splice (DLC) inputs. Nothing to sign unless
-   * the offer splices a contract.
-   */
-  splice: SpliceSigningRequest
-}
+export type SignMessage = Uint8Array
+// FfiConverter for SignMessage, a type alias for Uint8Array.
+const FfiConverterTypeSignMessage = FfiConverterUint8Array
 
 /**
- * Generated factory for {@link SigningRequest} record objects.
- */
-export const SigningRequest = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<SigningRequest, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<SigningRequest>,
-  })
-})()
-
-const FfiConverterTypeSigningRequest = (() => {
-  type TypeName = SigningRequest
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        key: FfiConverterTypeContractKeyRequest.readFromCursor(c),
-        refundPsbt: FfiConverterUint8Array.readFromCursor(c),
-        cets: FfiConverterSequenceTypeCetSigningRequest.readFromCursor(c),
-        splice: FfiConverterTypeSpliceSigningRequest.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterTypeContractKeyRequest.writeIntoCursor(value.key, c)
-      FfiConverterUint8Array.writeIntoCursor(value.refundPsbt, c)
-      FfiConverterSequenceTypeCetSigningRequest.writeIntoCursor(value.cets, c)
-      FfiConverterTypeSpliceSigningRequest.writeIntoCursor(value.splice, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterTypeContractKeyRequest.allocationSize(value.key) +
-        FfiConverterUint8Array.allocationSize(value.refundPsbt) +
-        FfiConverterSequenceTypeCetSigningRequest.allocationSize(value.cets) +
-        FfiConverterTypeSpliceSigningRequest.allocationSize(value.splice)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-export type PreparedContract = {
-  context: SigningContext
-  request: SigningRequest
-}
-
-/**
- * Generated factory for {@link PreparedContract} record objects.
- */
-export const PreparedContract = (() => {
-  const defaults = () => ({})
-  const create = (() => {
-    return uniffiCreateRecord<PreparedContract, ReturnType<typeof defaults>>(defaults)
-  })()
-  return Object.freeze({
-    create,
-    new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<PreparedContract>,
-  })
-})()
-
-const FfiConverterTypePreparedContract = (() => {
-  type TypeName = PreparedContract
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      return {
-        context: FfiConverterTypeSigningContext.readFromCursor(c),
-        request: FfiConverterTypeSigningRequest.readFromCursor(c),
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterTypeSigningContext.writeIntoCursor(value.context, c)
-      FfiConverterTypeSigningRequest.writeIntoCursor(value.request, c)
-    }
-    allocationSize(value: TypeName): number {
-      return (
-        FfiConverterTypeSigningContext.allocationSize(value.context) +
-        FfiConverterTypeSigningRequest.allocationSize(value.request)
-      )
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * The result of [`sign_accept`].
+ * A signed accept.
  */
 export type SignResult = {
   /**
-   * The wire-encoded `SignDlc` message to send to the accepting party.
+   * The message to send to the accepting party.
    */
-  sign: Uint8Array
+  sign: SignMessage
   /**
-   * The unsigned funding, CET, and refund transactions.
+   * The 32-byte id of the contract.
    */
+  contractId: Uint8Array
   transactions: DlcTransactions
 }
 
@@ -3383,17 +2813,20 @@ const FfiConverterTypeSignResult = (() => {
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        sign: FfiConverterUint8Array.readFromCursor(c),
+        sign: FfiConverterTypeSignMessage.readFromCursor(c),
+        contractId: FfiConverterUint8Array.readFromCursor(c),
         transactions: FfiConverterTypeDlcTransactions.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterUint8Array.writeIntoCursor(value.sign, c)
+      FfiConverterTypeSignMessage.writeIntoCursor(value.sign, c)
+      FfiConverterUint8Array.writeIntoCursor(value.contractId, c)
       FfiConverterTypeDlcTransactions.writeIntoCursor(value.transactions, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterUint8Array.allocationSize(value.sign) +
+        FfiConverterTypeSignMessage.allocationSize(value.sign) +
+        FfiConverterUint8Array.allocationSize(value.contractId) +
         FfiConverterTypeDlcTransactions.allocationSize(value.transactions)
       )
     }
@@ -3402,51 +2835,48 @@ const FfiConverterTypeSignResult = (() => {
 })()
 
 /**
- * Contract signatures plus wallet funding witnesses and splice input halves.
+ * A contract whose three messages and every signature in them were verified.
  */
-export type SigningResponse = {
-  contract: ContractSignatures
-  signedFundingPsbt: Uint8Array
-  dlcInputSignatures: Array<DlcInputSignature>
+export type VerifiedContract = {
+  /**
+   * The 32-byte id of the contract.
+   */
+  contractId: Uint8Array
+  transactions: DlcTransactions
 }
 
 /**
- * Generated factory for {@link SigningResponse} record objects.
+ * Generated factory for {@link VerifiedContract} record objects.
  */
-export const SigningResponse = (() => {
-  const defaults = () => ({
-    dlcInputSignatures: [],
-  })
+export const VerifiedContract = (() => {
+  const defaults = () => ({})
   const create = (() => {
-    return uniffiCreateRecord<SigningResponse, ReturnType<typeof defaults>>(defaults)
+    return uniffiCreateRecord<VerifiedContract, ReturnType<typeof defaults>>(defaults)
   })()
   return Object.freeze({
     create,
     new: create,
-    defaults: () => Object.freeze(defaults()) as Partial<SigningResponse>,
+    defaults: () => Object.freeze(defaults()) as Partial<VerifiedContract>,
   })
 })()
 
-const FfiConverterTypeSigningResponse = (() => {
-  type TypeName = SigningResponse
+const FfiConverterTypeVerifiedContract = (() => {
+  type TypeName = VerifiedContract
   class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
     readFromCursor(c: Cursor): TypeName {
       return {
-        contract: FfiConverterTypeContractSignatures.readFromCursor(c),
-        signedFundingPsbt: FfiConverterUint8Array.readFromCursor(c),
-        dlcInputSignatures: FfiConverterSequenceTypeDlcInputSignature.readFromCursor(c),
+        contractId: FfiConverterUint8Array.readFromCursor(c),
+        transactions: FfiConverterTypeDlcTransactions.readFromCursor(c),
       }
     }
     writeIntoCursor(value: TypeName, c: Cursor): void {
-      FfiConverterTypeContractSignatures.writeIntoCursor(value.contract, c)
-      FfiConverterUint8Array.writeIntoCursor(value.signedFundingPsbt, c)
-      FfiConverterSequenceTypeDlcInputSignature.writeIntoCursor(value.dlcInputSignatures, c)
+      FfiConverterUint8Array.writeIntoCursor(value.contractId, c)
+      FfiConverterTypeDlcTransactions.writeIntoCursor(value.transactions, c)
     }
     allocationSize(value: TypeName): number {
       return (
-        FfiConverterTypeContractSignatures.allocationSize(value.contract) +
-        FfiConverterUint8Array.allocationSize(value.signedFundingPsbt) +
-        FfiConverterSequenceTypeDlcInputSignature.allocationSize(value.dlcInputSignatures)
+        FfiConverterUint8Array.allocationSize(value.contractId) +
+        FfiConverterTypeDlcTransactions.allocationSize(value.transactions)
       )
     }
   }
@@ -3459,9 +2889,12 @@ export enum ContractError_Tags {
   InvalidAccept = 'InvalidAccept',
   InvalidSign = 'InvalidSign',
   InvalidFundingInput = 'InvalidFundingInput',
+  InvalidSignature = 'InvalidSignature',
   PsbtMismatch = 'PsbtMismatch',
   MissingFinalizedInput = 'MissingFinalizedInput',
   UnsupportedScriptType = 'UnsupportedScriptType',
+  UnverifiableFundingWitness = 'UnverifiableFundingWitness',
+  FundingWitnessTooLong = 'FundingWitnessTooLong',
   InvalidAttestation = 'InvalidAttestation',
   NoMatchingOutcome = 'NoMatchingOutcome',
   Descriptor = 'Descriptor',
@@ -3472,13 +2905,12 @@ export enum ContractError_Tags {
   Serialization = 'Serialization',
   InvalidNetwork = 'InvalidNetwork',
   InvalidLength = 'InvalidLength',
+  InvalidArgument = 'InvalidArgument',
   Unsupported = 'Unsupported',
 }
 /**
- * Errors returned by the stateless contract API.
- *
- * Mirrors [`ddk::contract::ContractError`] as a uniffi error so the typed
- * variants survive across the binding boundary. Variants carry plain strings.
+ * Why a call failed. Every variant that has more to say than its name carries
+ * it in its fields.
  */
 export const ContractError = (() => {
   type InvalidOffer__interface = {
@@ -3504,6 +2936,24 @@ export const ContractError = (() => {
 
     static instanceOf(obj: any): obj is InvalidOffer_ {
       return obj.tag === ContractError_Tags.InvalidOffer
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
     }
     static hasInner(obj: any): obj is InvalidOffer_ {
       return InvalidOffer_.instanceOf(obj)
@@ -3538,6 +2988,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is InvalidAccept_ {
       return obj.tag === ContractError_Tags.InvalidAccept
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is InvalidAccept_ {
       return InvalidAccept_.instanceOf(obj)
     }
@@ -3570,6 +3038,24 @@ export const ContractError = (() => {
 
     static instanceOf(obj: any): obj is InvalidSign_ {
       return obj.tag === ContractError_Tags.InvalidSign
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
     }
     static hasInner(obj: any): obj is InvalidSign_ {
       return InvalidSign_.instanceOf(obj)
@@ -3604,11 +3090,84 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is InvalidFundingInput_ {
       return obj.tag === ContractError_Tags.InvalidFundingInput
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is InvalidFundingInput_ {
       return InvalidFundingInput_.instanceOf(obj)
     }
 
     static getInner(obj: InvalidFundingInput_): Readonly<{ message: string }> {
+      return obj.inner
+    }
+  }
+
+  type InvalidSignature__interface = {
+    tag: ContractError_Tags.InvalidSignature
+    inner: Readonly<{ message: string }>
+  }
+  /**
+   * A signature a signer returned is malformed, by the wrong key, over the
+   * wrong transaction, or missing.
+   */
+  class InvalidSignature_ extends UniffiError implements InvalidSignature__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ContractError'
+    readonly tag = ContractError_Tags.InvalidSignature
+    readonly inner: Readonly<{ message: string }>
+    constructor(inner: { message: string }) {
+      super('ContractError', 'InvalidSignature')
+
+      this.inner = Object.freeze(inner)
+    }
+    static new(inner: { message: string }): InvalidSignature_ {
+      return new InvalidSignature_(inner)
+    }
+
+    static instanceOf(obj: any): obj is InvalidSignature_ {
+      return obj.tag === ContractError_Tags.InvalidSignature
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
+    static hasInner(obj: any): obj is InvalidSignature_ {
+      return InvalidSignature_.instanceOf(obj)
+    }
+
+    static getInner(obj: InvalidSignature_): Readonly<{ message: string }> {
       return obj.inner
     }
   }
@@ -3636,6 +3195,24 @@ export const ContractError = (() => {
 
     static instanceOf(obj: any): obj is PsbtMismatch_ {
       return obj.tag === ContractError_Tags.PsbtMismatch
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
     }
     static hasInner(obj: any): obj is PsbtMismatch_ {
       return PsbtMismatch_.instanceOf(obj)
@@ -3670,6 +3247,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is MissingFinalizedInput_ {
       return obj.tag === ContractError_Tags.MissingFinalizedInput
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is MissingFinalizedInput_ {
       return MissingFinalizedInput_.instanceOf(obj)
     }
@@ -3703,11 +3298,141 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is UnsupportedScriptType_ {
       return obj.tag === ContractError_Tags.UnsupportedScriptType
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is UnsupportedScriptType_ {
       return UnsupportedScriptType_.instanceOf(obj)
     }
 
     static getInner(obj: UnsupportedScriptType_): Readonly<{ inputIndex: number }> {
+      return obj.inner
+    }
+  }
+
+  type UnverifiableFundingWitness__interface = {
+    tag: ContractError_Tags.UnverifiableFundingWitness
+    inner: Readonly<{ inputSerialId: bigint }>
+  }
+  /**
+   * A funding witness spends a script type that cannot be verified. P2WPKH,
+   * P2SH-P2WPKH and Taproot key-path spends can.
+   */
+  class UnverifiableFundingWitness_ extends UniffiError implements UnverifiableFundingWitness__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ContractError'
+    readonly tag = ContractError_Tags.UnverifiableFundingWitness
+    readonly inner: Readonly<{ inputSerialId: bigint }>
+    constructor(inner: { inputSerialId: bigint }) {
+      super('ContractError', 'UnverifiableFundingWitness')
+
+      this.inner = Object.freeze(inner)
+    }
+    static new(inner: { inputSerialId: bigint }): UnverifiableFundingWitness_ {
+      return new UnverifiableFundingWitness_(inner)
+    }
+
+    static instanceOf(obj: any): obj is UnverifiableFundingWitness_ {
+      return obj.tag === ContractError_Tags.UnverifiableFundingWitness
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
+    static hasInner(obj: any): obj is UnverifiableFundingWitness_ {
+      return UnverifiableFundingWitness_.instanceOf(obj)
+    }
+
+    static getInner(obj: UnverifiableFundingWitness_): Readonly<{ inputSerialId: bigint }> {
+      return obj.inner
+    }
+  }
+
+  type FundingWitnessTooLong__interface = {
+    tag: ContractError_Tags.FundingWitnessTooLong
+    inner: Readonly<{ inputSerialId: bigint; witnessLen: bigint; maxWitnessLen: bigint }>
+  }
+  /**
+   * A funding witness is longer than its input declared, so it would pay
+   * less than the agreed fee rate.
+   */
+  class FundingWitnessTooLong_ extends UniffiError implements FundingWitnessTooLong__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ContractError'
+    readonly tag = ContractError_Tags.FundingWitnessTooLong
+    readonly inner: Readonly<{ inputSerialId: bigint; witnessLen: bigint; maxWitnessLen: bigint }>
+    constructor(inner: { inputSerialId: bigint; witnessLen: bigint; maxWitnessLen: bigint }) {
+      super('ContractError', 'FundingWitnessTooLong')
+
+      this.inner = Object.freeze(inner)
+    }
+    static new(inner: { inputSerialId: bigint; witnessLen: bigint; maxWitnessLen: bigint }): FundingWitnessTooLong_ {
+      return new FundingWitnessTooLong_(inner)
+    }
+
+    static instanceOf(obj: any): obj is FundingWitnessTooLong_ {
+      return obj.tag === ContractError_Tags.FundingWitnessTooLong
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
+    static hasInner(obj: any): obj is FundingWitnessTooLong_ {
+      return FundingWitnessTooLong_.instanceOf(obj)
+    }
+
+    static getInner(
+      obj: FundingWitnessTooLong_,
+    ): Readonly<{ inputSerialId: bigint; witnessLen: bigint; maxWitnessLen: bigint }> {
       return obj.inner
     }
   }
@@ -3735,6 +3460,24 @@ export const ContractError = (() => {
 
     static instanceOf(obj: any): obj is InvalidAttestation_ {
       return obj.tag === ContractError_Tags.InvalidAttestation
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
     }
     static hasInner(obj: any): obj is InvalidAttestation_ {
       return InvalidAttestation_.instanceOf(obj)
@@ -3766,6 +3509,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is NoMatchingOutcome_ {
       return obj.tag === ContractError_Tags.NoMatchingOutcome
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is NoMatchingOutcome_ {
       return false
     }
@@ -3794,6 +3555,24 @@ export const ContractError = (() => {
 
     static instanceOf(obj: any): obj is Descriptor_ {
       return obj.tag === ContractError_Tags.Descriptor
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
     }
     static hasInner(obj: any): obj is Descriptor_ {
       return Descriptor_.instanceOf(obj)
@@ -3828,6 +3607,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is Wallet_ {
       return obj.tag === ContractError_Tags.Wallet
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is Wallet_ {
       return Wallet_.instanceOf(obj)
     }
@@ -3860,6 +3657,24 @@ export const ContractError = (() => {
 
     static instanceOf(obj: any): obj is Bip32_ {
       return obj.tag === ContractError_Tags.Bip32
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
     }
     static hasInner(obj: any): obj is Bip32_ {
       return Bip32_.instanceOf(obj)
@@ -3894,6 +3709,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is Dlc_ {
       return obj.tag === ContractError_Tags.Dlc
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is Dlc_ {
       return Dlc_.instanceOf(obj)
     }
@@ -3927,6 +3760,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is Key_ {
       return obj.tag === ContractError_Tags.Key
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is Key_ {
       return Key_.instanceOf(obj)
     }
@@ -3941,7 +3792,7 @@ export const ContractError = (() => {
     inner: Readonly<{ message: string }>
   }
   /**
-   * A message or PSBT could not be (de)serialized at the FFI boundary.
+   * A message, transaction or PSBT could not be decoded.
    */
   class Serialization_ extends UniffiError implements Serialization__interface {
     /**
@@ -3962,6 +3813,24 @@ export const ContractError = (() => {
 
     static instanceOf(obj: any): obj is Serialization_ {
       return obj.tag === ContractError_Tags.Serialization
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
     }
     static hasInner(obj: any): obj is Serialization_ {
       return Serialization_.instanceOf(obj)
@@ -3999,6 +3868,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is InvalidNetwork_ {
       return obj.tag === ContractError_Tags.InvalidNetwork
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is InvalidNetwork_ {
       return InvalidNetwork_.instanceOf(obj)
     }
@@ -4035,6 +3922,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is InvalidLength_ {
       return obj.tag === ContractError_Tags.InvalidLength
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is InvalidLength_ {
       return InvalidLength_.instanceOf(obj)
     }
@@ -4044,13 +3949,63 @@ export const ContractError = (() => {
     }
   }
 
+  type InvalidArgument__interface = {
+    tag: ContractError_Tags.InvalidArgument
+    inner: Readonly<{ message: string }>
+  }
+  class InvalidArgument_ extends UniffiError implements InvalidArgument__interface {
+    /**
+     * @private
+     * This field is private and should not be used, use `tag` instead.
+     */
+    readonly [uniffiTypeNameSymbol] = 'ContractError'
+    readonly tag = ContractError_Tags.InvalidArgument
+    readonly inner: Readonly<{ message: string }>
+    constructor(inner: { message: string }) {
+      super('ContractError', 'InvalidArgument')
+
+      this.inner = Object.freeze(inner)
+    }
+    static new(inner: { message: string }): InvalidArgument_ {
+      return new InvalidArgument_(inner)
+    }
+
+    static instanceOf(obj: any): obj is InvalidArgument_ {
+      return obj.tag === ContractError_Tags.InvalidArgument
+    }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
+    static hasInner(obj: any): obj is InvalidArgument_ {
+      return InvalidArgument_.instanceOf(obj)
+    }
+
+    static getInner(obj: InvalidArgument_): Readonly<{ message: string }> {
+      return obj.inner
+    }
+  }
+
   type Unsupported__interface = {
     tag: ContractError_Tags.Unsupported
     inner: Readonly<{ message: string }>
   }
   /**
-   * The operation does not support this contract, e.g. external signing of
-   * a numeric-outcome contract.
+   * The message asks for something this library does not do.
    */
   class Unsupported_ extends UniffiError implements Unsupported__interface {
     /**
@@ -4072,6 +4027,24 @@ export const ContractError = (() => {
     static instanceOf(obj: any): obj is Unsupported_ {
       return obj.tag === ContractError_Tags.Unsupported
     }
+    toString(): string {
+      const self_ = this as unknown as ContractError
+
+      const __rb: Uint8Array = uniffiCaller.rustCall(
+        /*caller:*/ (callStatus) => {
+          return nativeModule().uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
+            FfiConverterTypeContractError.lower(self_, nativeModule().rustbuffer_alloc),
+            callStatus,
+          )
+        },
+        /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
+      )
+      try {
+        return FfiConverterString.lift(__rb)
+      } finally {
+        nativeModule().rustbuffer_free(__rb)
+      }
+    }
     static hasInner(obj: any): obj is Unsupported_ {
       return Unsupported_.instanceOf(obj)
     }
@@ -4091,9 +4064,12 @@ export const ContractError = (() => {
     InvalidAccept: InvalidAccept_,
     InvalidSign: InvalidSign_,
     InvalidFundingInput: InvalidFundingInput_,
+    InvalidSignature: InvalidSignature_,
     PsbtMismatch: PsbtMismatch_,
     MissingFinalizedInput: MissingFinalizedInput_,
     UnsupportedScriptType: UnsupportedScriptType_,
+    UnverifiableFundingWitness: UnverifiableFundingWitness_,
+    FundingWitnessTooLong: FundingWitnessTooLong_,
     InvalidAttestation: InvalidAttestation_,
     NoMatchingOutcome: NoMatchingOutcome_,
     Descriptor: Descriptor_,
@@ -4104,14 +4080,13 @@ export const ContractError = (() => {
     Serialization: Serialization_,
     InvalidNetwork: InvalidNetwork_,
     InvalidLength: InvalidLength_,
+    InvalidArgument: InvalidArgument_,
     Unsupported: Unsupported_,
   })
 })()
 /**
- * Errors returned by the stateless contract API.
- *
- * Mirrors [`ddk::contract::ContractError`] as a uniffi error so the typed
- * variants survive across the binding boundary. Variants carry plain strings.
+ * Why a call failed. Every variant that has more to say than its name carries
+ * it in its fields.
  */
 export type ContractError = InstanceType<
   (typeof ContractError)[
@@ -4119,9 +4094,12 @@ export type ContractError = InstanceType<
     | 'InvalidAccept'
     | 'InvalidSign'
     | 'InvalidFundingInput'
+    | 'InvalidSignature'
     | 'PsbtMismatch'
     | 'MissingFinalizedInput'
     | 'UnsupportedScriptType'
+    | 'UnverifiableFundingWitness'
+    | 'FundingWitnessTooLong'
     | 'InvalidAttestation'
     | 'NoMatchingOutcome'
     | 'Descriptor'
@@ -4132,6 +4110,7 @@ export type ContractError = InstanceType<
     | 'Serialization'
     | 'InvalidNetwork'
     | 'InvalidLength'
+    | 'InvalidArgument'
     | 'Unsupported']
 >
 
@@ -4150,36 +4129,48 @@ const FfiConverterTypeContractError = (() => {
         case 4:
           return new ContractError.InvalidFundingInput({ message: FfiConverterString.readFromCursor(c) })
         case 5:
-          return new ContractError.PsbtMismatch({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.InvalidSignature({ message: FfiConverterString.readFromCursor(c) })
         case 6:
-          return new ContractError.MissingFinalizedInput({ inputIndex: FfiConverterUInt32.readFromCursor(c) })
+          return new ContractError.PsbtMismatch({ message: FfiConverterString.readFromCursor(c) })
         case 7:
-          return new ContractError.UnsupportedScriptType({ inputIndex: FfiConverterUInt32.readFromCursor(c) })
+          return new ContractError.MissingFinalizedInput({ inputIndex: FfiConverterUInt32.readFromCursor(c) })
         case 8:
-          return new ContractError.InvalidAttestation({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.UnsupportedScriptType({ inputIndex: FfiConverterUInt32.readFromCursor(c) })
         case 9:
-          return new ContractError.NoMatchingOutcome()
+          return new ContractError.UnverifiableFundingWitness({ inputSerialId: FfiConverterUInt64.readFromCursor(c) })
         case 10:
-          return new ContractError.Descriptor({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.FundingWitnessTooLong({
+            inputSerialId: FfiConverterUInt64.readFromCursor(c),
+            witnessLen: FfiConverterUInt64.readFromCursor(c),
+            maxWitnessLen: FfiConverterUInt64.readFromCursor(c),
+          })
         case 11:
-          return new ContractError.Wallet({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.InvalidAttestation({ message: FfiConverterString.readFromCursor(c) })
         case 12:
-          return new ContractError.Bip32({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.NoMatchingOutcome()
         case 13:
-          return new ContractError.Dlc({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.Descriptor({ message: FfiConverterString.readFromCursor(c) })
         case 14:
-          return new ContractError.Key({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.Wallet({ message: FfiConverterString.readFromCursor(c) })
         case 15:
-          return new ContractError.Serialization({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.Bip32({ message: FfiConverterString.readFromCursor(c) })
         case 16:
-          return new ContractError.InvalidNetwork({ message: FfiConverterString.readFromCursor(c) })
+          return new ContractError.Dlc({ message: FfiConverterString.readFromCursor(c) })
         case 17:
+          return new ContractError.Key({ message: FfiConverterString.readFromCursor(c) })
+        case 18:
+          return new ContractError.Serialization({ message: FfiConverterString.readFromCursor(c) })
+        case 19:
+          return new ContractError.InvalidNetwork({ message: FfiConverterString.readFromCursor(c) })
+        case 20:
           return new ContractError.InvalidLength({
             field: FfiConverterString.readFromCursor(c),
             expected: FfiConverterUInt32.readFromCursor(c),
             actual: FfiConverterUInt32.readFromCursor(c),
           })
-        case 18:
+        case 21:
+          return new ContractError.InvalidArgument({ message: FfiConverterString.readFromCursor(c) })
+        case 22:
           return new ContractError.Unsupported({ message: FfiConverterString.readFromCursor(c) })
         default:
           throw new UniffiInternalError.UnexpectedEnumCase()
@@ -4211,86 +4202,112 @@ const FfiConverterTypeContractError = (() => {
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.PsbtMismatch: {
+        case ContractError_Tags.InvalidSignature: {
           c.writeI32(5)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.MissingFinalizedInput: {
+        case ContractError_Tags.PsbtMismatch: {
           c.writeI32(6)
           const inner = value.inner
-          FfiConverterUInt32.writeIntoCursor(inner.inputIndex, c)
+          FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.UnsupportedScriptType: {
+        case ContractError_Tags.MissingFinalizedInput: {
           c.writeI32(7)
           const inner = value.inner
           FfiConverterUInt32.writeIntoCursor(inner.inputIndex, c)
           return
         }
-        case ContractError_Tags.InvalidAttestation: {
+        case ContractError_Tags.UnsupportedScriptType: {
           c.writeI32(8)
           const inner = value.inner
-          FfiConverterString.writeIntoCursor(inner.message, c)
+          FfiConverterUInt32.writeIntoCursor(inner.inputIndex, c)
           return
         }
-        case ContractError_Tags.NoMatchingOutcome: {
+        case ContractError_Tags.UnverifiableFundingWitness: {
           c.writeI32(9)
+          const inner = value.inner
+          FfiConverterUInt64.writeIntoCursor(inner.inputSerialId, c)
           return
         }
-        case ContractError_Tags.Descriptor: {
+        case ContractError_Tags.FundingWitnessTooLong: {
           c.writeI32(10)
           const inner = value.inner
-          FfiConverterString.writeIntoCursor(inner.message, c)
+          FfiConverterUInt64.writeIntoCursor(inner.inputSerialId, c)
+          FfiConverterUInt64.writeIntoCursor(inner.witnessLen, c)
+          FfiConverterUInt64.writeIntoCursor(inner.maxWitnessLen, c)
           return
         }
-        case ContractError_Tags.Wallet: {
+        case ContractError_Tags.InvalidAttestation: {
           c.writeI32(11)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.Bip32: {
+        case ContractError_Tags.NoMatchingOutcome: {
           c.writeI32(12)
-          const inner = value.inner
-          FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.Dlc: {
+        case ContractError_Tags.Descriptor: {
           c.writeI32(13)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.Key: {
+        case ContractError_Tags.Wallet: {
           c.writeI32(14)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.Serialization: {
+        case ContractError_Tags.Bip32: {
           c.writeI32(15)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.InvalidNetwork: {
+        case ContractError_Tags.Dlc: {
           c.writeI32(16)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
         }
-        case ContractError_Tags.InvalidLength: {
+        case ContractError_Tags.Key: {
           c.writeI32(17)
+          const inner = value.inner
+          FfiConverterString.writeIntoCursor(inner.message, c)
+          return
+        }
+        case ContractError_Tags.Serialization: {
+          c.writeI32(18)
+          const inner = value.inner
+          FfiConverterString.writeIntoCursor(inner.message, c)
+          return
+        }
+        case ContractError_Tags.InvalidNetwork: {
+          c.writeI32(19)
+          const inner = value.inner
+          FfiConverterString.writeIntoCursor(inner.message, c)
+          return
+        }
+        case ContractError_Tags.InvalidLength: {
+          c.writeI32(20)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.field, c)
           FfiConverterUInt32.writeIntoCursor(inner.expected, c)
           FfiConverterUInt32.writeIntoCursor(inner.actual, c)
           return
         }
+        case ContractError_Tags.InvalidArgument: {
+          c.writeI32(21)
+          const inner = value.inner
+          FfiConverterString.writeIntoCursor(inner.message, c)
+          return
+        }
         case ContractError_Tags.Unsupported: {
-          c.writeI32(18)
+          c.writeI32(22)
           const inner = value.inner
           FfiConverterString.writeIntoCursor(inner.message, c)
           return
@@ -4326,6 +4343,12 @@ const FfiConverterTypeContractError = (() => {
           size += FfiConverterString.allocationSize(inner.message)
           return size
         }
+        case ContractError_Tags.InvalidSignature: {
+          const inner = value.inner
+          let size = 4
+          size += FfiConverterString.allocationSize(inner.message)
+          return size
+        }
         case ContractError_Tags.PsbtMismatch: {
           const inner = value.inner
           let size = 4
@@ -4342,6 +4365,20 @@ const FfiConverterTypeContractError = (() => {
           const inner = value.inner
           let size = 4
           size += FfiConverterUInt32.allocationSize(inner.inputIndex)
+          return size
+        }
+        case ContractError_Tags.UnverifiableFundingWitness: {
+          const inner = value.inner
+          let size = 4
+          size += FfiConverterUInt64.allocationSize(inner.inputSerialId)
+          return size
+        }
+        case ContractError_Tags.FundingWitnessTooLong: {
+          const inner = value.inner
+          let size = 4
+          size += FfiConverterUInt64.allocationSize(inner.inputSerialId)
+          size += FfiConverterUInt64.allocationSize(inner.witnessLen)
+          size += FfiConverterUInt64.allocationSize(inner.maxWitnessLen)
           return size
         }
         case ContractError_Tags.InvalidAttestation: {
@@ -4403,6 +4440,12 @@ const FfiConverterTypeContractError = (() => {
           size += FfiConverterUInt32.allocationSize(inner.actual)
           return size
         }
+        case ContractError_Tags.InvalidArgument: {
+          const inner = value.inner
+          let size = 4
+          size += FfiConverterString.allocationSize(inner.message)
+          return size
+        }
         case ContractError_Tags.Unsupported: {
           const inner = value.inner
           let size = 4
@@ -4417,558 +4460,8 @@ const FfiConverterTypeContractError = (() => {
   return new FFIConverter()
 })()
 
-export enum ExtendedKey {
-  InvalidMnemonic,
-  InvalidXpriv,
-  InvalidXpub,
-  InvalidDerivationPath,
-}
-
-const FfiConverterTypeExtendedKey = (() => {
-  type TypeName = ExtendedKey
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      switch (c.readI32()) {
-        case 1:
-          return ExtendedKey.InvalidMnemonic
-        case 2:
-          return ExtendedKey.InvalidXpriv
-        case 3:
-          return ExtendedKey.InvalidXpub
-        case 4:
-          return ExtendedKey.InvalidDerivationPath
-        default:
-          throw new UniffiInternalError.UnexpectedEnumCase()
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      switch (value) {
-        case ExtendedKey.InvalidMnemonic:
-          return c.writeI32(1)
-        case ExtendedKey.InvalidXpriv:
-          return c.writeI32(2)
-        case ExtendedKey.InvalidXpub:
-          return c.writeI32(3)
-        case ExtendedKey.InvalidDerivationPath:
-          return c.writeI32(4)
-      }
-    }
-    allocationSize(value: TypeName): number {
-      return 4
-    }
-  }
-  return new FFIConverter()
-})()
-
-// Error type: DlcError
-export enum DlcError_Tags {
-  InvalidSignature = 'InvalidSignature',
-  InvalidPublicKey = 'InvalidPublicKey',
-  InvalidTransaction = 'InvalidTransaction',
-  InsufficientFunds = 'InsufficientFunds',
-  InvalidArgument = 'InvalidArgument',
-  SerializationError = 'SerializationError',
-  Secp256k1Error = 'Secp256k1Error',
-  MiniscriptError = 'MiniscriptError',
-  InvalidNetwork = 'InvalidNetwork',
-  KeyError = 'KeyError',
-}
-export const DlcError = (() => {
-  type InvalidSignature__interface = {
-    tag: DlcError_Tags.InvalidSignature
-  }
-  class InvalidSignature_ extends UniffiError implements InvalidSignature__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.InvalidSignature
-    constructor() {
-      super('DlcError', 'InvalidSignature')
-    }
-
-    static new(): InvalidSignature_ {
-      return new InvalidSignature_()
-    }
-
-    static instanceOf(obj: any): obj is InvalidSignature_ {
-      return obj.tag === DlcError_Tags.InvalidSignature
-    }
-    static hasInner(obj: any): obj is InvalidSignature_ {
-      return false
-    }
-  }
-
-  type InvalidPublicKey__interface = {
-    tag: DlcError_Tags.InvalidPublicKey
-  }
-  class InvalidPublicKey_ extends UniffiError implements InvalidPublicKey__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.InvalidPublicKey
-    constructor() {
-      super('DlcError', 'InvalidPublicKey')
-    }
-
-    static new(): InvalidPublicKey_ {
-      return new InvalidPublicKey_()
-    }
-
-    static instanceOf(obj: any): obj is InvalidPublicKey_ {
-      return obj.tag === DlcError_Tags.InvalidPublicKey
-    }
-    static hasInner(obj: any): obj is InvalidPublicKey_ {
-      return false
-    }
-  }
-
-  type InvalidTransaction__interface = {
-    tag: DlcError_Tags.InvalidTransaction
-  }
-  class InvalidTransaction_ extends UniffiError implements InvalidTransaction__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.InvalidTransaction
-    constructor() {
-      super('DlcError', 'InvalidTransaction')
-    }
-
-    static new(): InvalidTransaction_ {
-      return new InvalidTransaction_()
-    }
-
-    static instanceOf(obj: any): obj is InvalidTransaction_ {
-      return obj.tag === DlcError_Tags.InvalidTransaction
-    }
-    static hasInner(obj: any): obj is InvalidTransaction_ {
-      return false
-    }
-  }
-
-  type InsufficientFunds__interface = {
-    tag: DlcError_Tags.InsufficientFunds
-  }
-  class InsufficientFunds_ extends UniffiError implements InsufficientFunds__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.InsufficientFunds
-    constructor() {
-      super('DlcError', 'InsufficientFunds')
-    }
-
-    static new(): InsufficientFunds_ {
-      return new InsufficientFunds_()
-    }
-
-    static instanceOf(obj: any): obj is InsufficientFunds_ {
-      return obj.tag === DlcError_Tags.InsufficientFunds
-    }
-    static hasInner(obj: any): obj is InsufficientFunds_ {
-      return false
-    }
-  }
-
-  type InvalidArgument__interface = {
-    tag: DlcError_Tags.InvalidArgument
-    inner: Readonly<{ message: string }>
-  }
-  class InvalidArgument_ extends UniffiError implements InvalidArgument__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.InvalidArgument
-    readonly inner: Readonly<{ message: string }>
-    constructor(inner: { message: string }) {
-      super('DlcError', 'InvalidArgument')
-
-      this.inner = Object.freeze(inner)
-    }
-    static new(inner: { message: string }): InvalidArgument_ {
-      return new InvalidArgument_(inner)
-    }
-
-    static instanceOf(obj: any): obj is InvalidArgument_ {
-      return obj.tag === DlcError_Tags.InvalidArgument
-    }
-    static hasInner(obj: any): obj is InvalidArgument_ {
-      return InvalidArgument_.instanceOf(obj)
-    }
-
-    static getInner(obj: InvalidArgument_): Readonly<{ message: string }> {
-      return obj.inner
-    }
-  }
-
-  type SerializationError__interface = {
-    tag: DlcError_Tags.SerializationError
-  }
-  class SerializationError_ extends UniffiError implements SerializationError__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.SerializationError
-    constructor() {
-      super('DlcError', 'SerializationError')
-    }
-
-    static new(): SerializationError_ {
-      return new SerializationError_()
-    }
-
-    static instanceOf(obj: any): obj is SerializationError_ {
-      return obj.tag === DlcError_Tags.SerializationError
-    }
-    static hasInner(obj: any): obj is SerializationError_ {
-      return false
-    }
-  }
-
-  type Secp256k1Error__interface = {
-    tag: DlcError_Tags.Secp256k1Error
-    inner: Readonly<{ message: string }>
-  }
-  class Secp256k1Error_ extends UniffiError implements Secp256k1Error__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.Secp256k1Error
-    readonly inner: Readonly<{ message: string }>
-    constructor(inner: { message: string }) {
-      super('DlcError', 'Secp256k1Error')
-
-      this.inner = Object.freeze(inner)
-    }
-    static new(inner: { message: string }): Secp256k1Error_ {
-      return new Secp256k1Error_(inner)
-    }
-
-    static instanceOf(obj: any): obj is Secp256k1Error_ {
-      return obj.tag === DlcError_Tags.Secp256k1Error
-    }
-    static hasInner(obj: any): obj is Secp256k1Error_ {
-      return Secp256k1Error_.instanceOf(obj)
-    }
-
-    static getInner(obj: Secp256k1Error_): Readonly<{ message: string }> {
-      return obj.inner
-    }
-  }
-
-  type MiniscriptError__interface = {
-    tag: DlcError_Tags.MiniscriptError
-  }
-  class MiniscriptError_ extends UniffiError implements MiniscriptError__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.MiniscriptError
-    constructor() {
-      super('DlcError', 'MiniscriptError')
-    }
-
-    static new(): MiniscriptError_ {
-      return new MiniscriptError_()
-    }
-
-    static instanceOf(obj: any): obj is MiniscriptError_ {
-      return obj.tag === DlcError_Tags.MiniscriptError
-    }
-    static hasInner(obj: any): obj is MiniscriptError_ {
-      return false
-    }
-  }
-
-  type InvalidNetwork__interface = {
-    tag: DlcError_Tags.InvalidNetwork
-  }
-  class InvalidNetwork_ extends UniffiError implements InvalidNetwork__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.InvalidNetwork
-    constructor() {
-      super('DlcError', 'InvalidNetwork')
-    }
-
-    static new(): InvalidNetwork_ {
-      return new InvalidNetwork_()
-    }
-
-    static instanceOf(obj: any): obj is InvalidNetwork_ {
-      return obj.tag === DlcError_Tags.InvalidNetwork
-    }
-    static hasInner(obj: any): obj is InvalidNetwork_ {
-      return false
-    }
-  }
-
-  type KeyError__interface = {
-    tag: DlcError_Tags.KeyError
-    inner: Readonly<{ key: ExtendedKey }>
-  }
-  class KeyError_ extends UniffiError implements KeyError__interface {
-    /**
-     * @private
-     * This field is private and should not be used, use `tag` instead.
-     */
-    readonly [uniffiTypeNameSymbol] = 'DlcError'
-    readonly tag = DlcError_Tags.KeyError
-    readonly inner: Readonly<{ key: ExtendedKey }>
-    constructor(inner: { key: ExtendedKey }) {
-      super('DlcError', 'KeyError')
-
-      this.inner = Object.freeze(inner)
-    }
-    static new(inner: { key: ExtendedKey }): KeyError_ {
-      return new KeyError_(inner)
-    }
-
-    static instanceOf(obj: any): obj is KeyError_ {
-      return obj.tag === DlcError_Tags.KeyError
-    }
-    static hasInner(obj: any): obj is KeyError_ {
-      return KeyError_.instanceOf(obj)
-    }
-
-    static getInner(obj: KeyError_): Readonly<{ key: ExtendedKey }> {
-      return obj.inner
-    }
-  }
-
-  function instanceOf(obj: any): obj is DlcError {
-    return obj[uniffiTypeNameSymbol] === 'DlcError'
-  }
-
-  return Object.freeze({
-    instanceOf,
-    InvalidSignature: InvalidSignature_,
-    InvalidPublicKey: InvalidPublicKey_,
-    InvalidTransaction: InvalidTransaction_,
-    InsufficientFunds: InsufficientFunds_,
-    InvalidArgument: InvalidArgument_,
-    SerializationError: SerializationError_,
-    Secp256k1Error: Secp256k1Error_,
-    MiniscriptError: MiniscriptError_,
-    InvalidNetwork: InvalidNetwork_,
-    KeyError: KeyError_,
-  })
-})()
-export type DlcError = InstanceType<
-  (typeof DlcError)[
-    | 'InvalidSignature'
-    | 'InvalidPublicKey'
-    | 'InvalidTransaction'
-    | 'InsufficientFunds'
-    | 'InvalidArgument'
-    | 'SerializationError'
-    | 'Secp256k1Error'
-    | 'MiniscriptError'
-    | 'InvalidNetwork'
-    | 'KeyError']
->
-
-// FfiConverter for enum DlcError
-const FfiConverterTypeDLCError = (() => {
-  type TypeName = DlcError
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      switch (c.readI32()) {
-        case 1:
-          return new DlcError.InvalidSignature()
-        case 2:
-          return new DlcError.InvalidPublicKey()
-        case 3:
-          return new DlcError.InvalidTransaction()
-        case 4:
-          return new DlcError.InsufficientFunds()
-        case 5:
-          return new DlcError.InvalidArgument({ message: FfiConverterString.readFromCursor(c) })
-        case 6:
-          return new DlcError.SerializationError()
-        case 7:
-          return new DlcError.Secp256k1Error({ message: FfiConverterString.readFromCursor(c) })
-        case 8:
-          return new DlcError.MiniscriptError()
-        case 9:
-          return new DlcError.InvalidNetwork()
-        case 10:
-          return new DlcError.KeyError({ key: FfiConverterTypeExtendedKey.readFromCursor(c) })
-        default:
-          throw new UniffiInternalError.UnexpectedEnumCase()
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      switch (value.tag) {
-        case DlcError_Tags.InvalidSignature: {
-          c.writeI32(1)
-          return
-        }
-        case DlcError_Tags.InvalidPublicKey: {
-          c.writeI32(2)
-          return
-        }
-        case DlcError_Tags.InvalidTransaction: {
-          c.writeI32(3)
-          return
-        }
-        case DlcError_Tags.InsufficientFunds: {
-          c.writeI32(4)
-          return
-        }
-        case DlcError_Tags.InvalidArgument: {
-          c.writeI32(5)
-          const inner = value.inner
-          FfiConverterString.writeIntoCursor(inner.message, c)
-          return
-        }
-        case DlcError_Tags.SerializationError: {
-          c.writeI32(6)
-          return
-        }
-        case DlcError_Tags.Secp256k1Error: {
-          c.writeI32(7)
-          const inner = value.inner
-          FfiConverterString.writeIntoCursor(inner.message, c)
-          return
-        }
-        case DlcError_Tags.MiniscriptError: {
-          c.writeI32(8)
-          return
-        }
-        case DlcError_Tags.InvalidNetwork: {
-          c.writeI32(9)
-          return
-        }
-        case DlcError_Tags.KeyError: {
-          c.writeI32(10)
-          const inner = value.inner
-          FfiConverterTypeExtendedKey.writeIntoCursor(inner.key, c)
-          return
-        }
-        default:
-          // Throwing from here means that DlcError_Tags hasn't matched an ordinal.
-          throw new UniffiInternalError.UnexpectedEnumCase()
-      }
-    }
-    allocationSize(value: TypeName): number {
-      switch (value.tag) {
-        case DlcError_Tags.InvalidSignature: {
-          return 4
-        }
-        case DlcError_Tags.InvalidPublicKey: {
-          return 4
-        }
-        case DlcError_Tags.InvalidTransaction: {
-          return 4
-        }
-        case DlcError_Tags.InsufficientFunds: {
-          return 4
-        }
-        case DlcError_Tags.InvalidArgument: {
-          const inner = value.inner
-          let size = 4
-          size += FfiConverterString.allocationSize(inner.message)
-          return size
-        }
-        case DlcError_Tags.SerializationError: {
-          return 4
-        }
-        case DlcError_Tags.Secp256k1Error: {
-          const inner = value.inner
-          let size = 4
-          size += FfiConverterString.allocationSize(inner.message)
-          return size
-        }
-        case DlcError_Tags.MiniscriptError: {
-          return 4
-        }
-        case DlcError_Tags.InvalidNetwork: {
-          return 4
-        }
-        case DlcError_Tags.KeyError: {
-          const inner = value.inner
-          let size = 4
-          size += FfiConverterTypeExtendedKey.allocationSize(inner.key)
-          return size
-        }
-        default:
-          throw new UniffiInternalError.UnexpectedEnumCase()
-      }
-    }
-  }
-  return new FFIConverter()
-})()
-
 /**
- * The fee rule a contract's transactions are built with (mirrors
- * `ddk_dlc::FeeRule`). The two differ only when one party funds the whole
- * contract.
- */
-export enum FeeRule {
-  /**
-   * The party funding the whole contract also pays the CET fee for the
-   * counterparty's payout output. The rule since ddk-dlc 2.0.0-rc.4, and
-   * the only one a new contract may be created with.
-   */
-  CounterpartyPayout,
-  /**
-   * The rule before ddk-dlc 2.0.0-rc.4: each party's CET fee prices only
-   * its own payout output. Use it only to rebuild a contract created under
-   * that rule, to settle or splice it.
-   */
-  OwnPayoutOnly,
-}
-
-const FfiConverterTypeFeeRule = (() => {
-  type TypeName = FeeRule
-  class FFIConverter extends AbstractFfiConverterByteArray<TypeName> {
-    readFromCursor(c: Cursor): TypeName {
-      switch (c.readI32()) {
-        case 1:
-          return FeeRule.CounterpartyPayout
-        case 2:
-          return FeeRule.OwnPayoutOnly
-        default:
-          throw new UniffiInternalError.UnexpectedEnumCase()
-      }
-    }
-    writeIntoCursor(value: TypeName, c: Cursor): void {
-      switch (value) {
-        case FeeRule.CounterpartyPayout:
-          return c.writeI32(1)
-        case FeeRule.OwnPayoutOnly:
-          return c.writeI32(2)
-      }
-    }
-    allocationSize(value: TypeName): number {
-      return 4
-    }
-  }
-  return new FFIConverter()
-})()
-
-/**
- * Identifies which party's funding inputs an operation applies to.
+ * One side of a contract.
  */
 export enum Party {
   /**
@@ -5010,23 +4503,39 @@ const FfiConverterTypeParty = (() => {
 })()
 
 /**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type OfferMessage = Uint8Array
+// FfiConverter for OfferMessage, a type alias for Uint8Array.
+const FfiConverterTypeOfferMessage = FfiConverterUint8Array
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+export type SecretKey = Uint8Array
+// FfiConverter for SecretKey, a type alias for Uint8Array.
+const FfiConverterTypeSecretKey = FfiConverterUint8Array
+
+/**
  * Signs 32-byte transaction sighashes. Calls are synchronous; signers needing
- * approval should use the prepare/complete API instead.
+ * approval should use the request/complete API instead.
  */
 export interface ContractSigner {
   /**
    * Return a 64-byte compact ECDSA signature, without a sighash suffix.
    */
-  signEcdsa(sighash: Uint8Array) /*throws*/ : Uint8Array
+  signEcdsa(sighash: Uint8Array) /*throws*/ : Signature
   /**
    * Return a 162-byte ECDSA adaptor signature for the 33-byte adaptor point.
    */
-  signAdaptor(sighash: Uint8Array, adaptorPoint: Uint8Array) /*throws*/ : Uint8Array
+  signAdaptor(sighash: Uint8Array, adaptorPoint: PublicKey) /*throws*/ : AdaptorSignature
 }
 
 /**
  * Signs 32-byte transaction sighashes. Calls are synchronous; signers needing
- * approval should use the prepare/complete API instead.
+ * approval should use the request/complete API instead.
  */
 export class ContractSignerImpl extends UniffiAbstractObject implements ContractSigner {
   readonly [uniffiTypeNameSymbol] = 'ContractSignerImpl'
@@ -5042,7 +4551,7 @@ export class ContractSignerImpl extends UniffiAbstractObject implements Contract
   /**
    * Return a 64-byte compact ECDSA signature, without a sighash suffix.
    */
-  signEcdsa(sighash: Uint8Array): Uint8Array /*throws*/ {
+  signEcdsa(sighash: Uint8Array): Signature /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
       /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
       /*caller:*/ (callStatus) => {
@@ -5055,7 +4564,7 @@ export class ContractSignerImpl extends UniffiAbstractObject implements Contract
       /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     )
     try {
-      return FfiConverterUint8Array.lift(__rb)
+      return FfiConverterTypeSignature.lift(__rb)
     } finally {
       nativeModule().rustbuffer_free(__rb)
     }
@@ -5064,21 +4573,21 @@ export class ContractSignerImpl extends UniffiAbstractObject implements Contract
   /**
    * Return a 162-byte ECDSA adaptor signature for the 33-byte adaptor point.
    */
-  signAdaptor(sighash: Uint8Array, adaptorPoint: Uint8Array): Uint8Array /*throws*/ {
+  signAdaptor(sighash: Uint8Array, adaptorPoint: PublicKey): AdaptorSignature /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
       /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
       /*caller:*/ (callStatus) => {
         return nativeModule().uniffi_ddk_ffi_fn_method_contractsigner_sign_adaptor(
           uniffiTypeContractSignerImplObjectFactory.clonePointer(this),
           FfiConverterUint8Array.lower(sighash, nativeModule().rustbuffer_alloc),
-          FfiConverterUint8Array.lower(adaptorPoint, nativeModule().rustbuffer_alloc),
+          FfiConverterTypePublicKey.lower(adaptorPoint, nativeModule().rustbuffer_alloc),
           callStatus,
         )
       },
       /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     )
     try {
-      return FfiConverterUint8Array.lift(__rb)
+      return FfiConverterTypeAdaptorSignature.lift(__rb)
     } finally {
       nativeModule().rustbuffer_free(__rb)
     }
@@ -5171,13 +4680,13 @@ const uniffiCallbackInterfaceContractSigner: { vtable: any; register: () => void
   // ts automatically converts these into C callback functions.
   vtable: {
     sign_ecdsa: (uniffiHandle: bigint, sighash: Uint8Array) => {
-      const uniffiMakeCall = (): Uint8Array => {
+      const uniffiMakeCall = (): Signature => {
         const jsCallback = FfiConverterTypeContractSigner.lift(uniffiHandle)
         return jsCallback.signEcdsa(FfiConverterUint8Array.lift(sighash))
       }
       const uniffiResult = UniffiResult.ready<Uint8Array>()
       const uniffiHandleSuccess = (obj: any) => {
-        UniffiResult.writeSuccess(uniffiResult, FfiConverterUint8Array.lower(obj, nativeModule().rustbuffer_alloc))
+        UniffiResult.writeSuccess(uniffiResult, FfiConverterTypeSignature.lower(obj, nativeModule().rustbuffer_alloc))
       }
       const uniffiHandleError = (code: number, errBuf: UniffiByteArray) => {
         UniffiResult.writeError(uniffiResult, code, errBuf)
@@ -5194,13 +4703,19 @@ const uniffiCallbackInterfaceContractSigner: { vtable: any; register: () => void
       return uniffiResult
     },
     sign_adaptor: (uniffiHandle: bigint, sighash: Uint8Array, adaptorPoint: Uint8Array) => {
-      const uniffiMakeCall = (): Uint8Array => {
+      const uniffiMakeCall = (): AdaptorSignature => {
         const jsCallback = FfiConverterTypeContractSigner.lift(uniffiHandle)
-        return jsCallback.signAdaptor(FfiConverterUint8Array.lift(sighash), FfiConverterUint8Array.lift(adaptorPoint))
+        return jsCallback.signAdaptor(
+          FfiConverterUint8Array.lift(sighash),
+          FfiConverterTypePublicKey.lift(adaptorPoint),
+        )
       }
       const uniffiResult = UniffiResult.ready<Uint8Array>()
       const uniffiHandleSuccess = (obj: any) => {
-        UniffiResult.writeSuccess(uniffiResult, FfiConverterUint8Array.lower(obj, nativeModule().rustbuffer_alloc))
+        UniffiResult.writeSuccess(
+          uniffiResult,
+          FfiConverterTypeAdaptorSignature.lower(obj, nativeModule().rustbuffer_alloc),
+        )
       }
       const uniffiHandleError = (code: number, errBuf: UniffiByteArray) => {
         UniffiResult.writeError(uniffiResult, code, errBuf)
@@ -5233,24 +4748,22 @@ const uniffiCallbackInterfaceContractSigner: { vtable: any; register: () => void
  * Deterministically derives DLC contract funding keys from a master extended
  * private key. Secret keys never leave this object.
  *
- * Construct one from whatever key material the consumer holds, then call
- * [`ContractKeyProvider::funding_pubkey`] to obtain the public key to publish
- * in an offer/accept message.
+ * Nothing is stored: both parties derive their key from the offer's temporary
+ * id, so a provider built from the same seed in any process can sign.
  */
 export interface ContractKeyProviderLike {
   /**
    * The 33-byte compressed funding public key for a contract, from the
    * offer's 32-byte temporary id. The offering party chooses that id and
    * publishes this key in the offer; the accepting party reads the id from
-   * the offer ([`offer_temporary_contract_id`]) and publishes this key in
-   * the accept.
+   * the offer (`offer_temporary_contract_id`) and publishes this key in the
+   * accept.
    */
-  fundingPubkey(temporaryContractId: Uint8Array) /*throws*/ : Uint8Array
+  fundingPubkey(temporaryContractId: Uint8Array) /*throws*/ : PublicKey
   /**
    * Derive the key a request names: from its temporary contract id, under
    * the current scheme or the legacy one, whichever reproduces the
-   * published funding public key. Nothing is stored, so a provider built
-   * from the seed in any process can sign.
+   * published funding public key.
    */
   getSigner(key: ContractKeyRequest) /*throws*/ : ContractSigner
 }
@@ -5263,9 +4776,8 @@ export type ContractKeyProviderInterface = ContractKeyProviderLike
  * Deterministically derives DLC contract funding keys from a master extended
  * private key. Secret keys never leave this object.
  *
- * Construct one from whatever key material the consumer holds, then call
- * [`ContractKeyProvider::funding_pubkey`] to obtain the public key to publish
- * in an offer/accept message.
+ * Nothing is stored: both parties derive their key from the offer's temporary
+ * id, so a provider built from the same seed in any process can sign.
  */
 export class ContractKeyProvider extends UniffiAbstractObject implements ContractKeyProviderLike {
   readonly [uniffiTypeNameSymbol] = 'ContractKeyProvider'
@@ -5366,10 +4878,10 @@ export class ContractKeyProvider extends UniffiAbstractObject implements Contrac
    * The 33-byte compressed funding public key for a contract, from the
    * offer's 32-byte temporary id. The offering party chooses that id and
    * publishes this key in the offer; the accepting party reads the id from
-   * the offer ([`offer_temporary_contract_id`]) and publishes this key in
-   * the accept.
+   * the offer (`offer_temporary_contract_id`) and publishes this key in the
+   * accept.
    */
-  fundingPubkey(temporaryContractId: Uint8Array): Uint8Array /*throws*/ {
+  fundingPubkey(temporaryContractId: Uint8Array): PublicKey /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
       /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
       /*caller:*/ (callStatus) => {
@@ -5382,7 +4894,7 @@ export class ContractKeyProvider extends UniffiAbstractObject implements Contrac
       /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     )
     try {
-      return FfiConverterUint8Array.lift(__rb)
+      return FfiConverterTypePublicKey.lift(__rb)
     } finally {
       nativeModule().rustbuffer_free(__rb)
     }
@@ -5391,8 +4903,7 @@ export class ContractKeyProvider extends UniffiAbstractObject implements Contrac
   /**
    * Derive the key a request names: from its temporary contract id, under
    * the current scheme or the legacy one, whichever reproduces the
-   * published funding public key. Nothing is stored, so a provider built
-   * from the seed in any process can sign.
+   * published funding public key.
    */
   getSigner(key: ContractKeyRequest): ContractSigner /*throws*/ {
     return FfiConverterTypeContractSigner.lift(
@@ -5668,7 +5179,7 @@ export interface DescriptorWalletLike {
    * leaving the others as they are. Async only to match [`FundingWallet`];
    * nothing in it waits.
    */
-  signFundingPsbt(psbt: Uint8Array, asyncOpts_?: { signal: AbortSignal }) /*throws*/ : Promise<Uint8Array>
+  signFundingPsbt(psbt: Psbt, asyncOpts_?: { signal: AbortSignal }) /*throws*/ : Promise<Psbt>
 }
 /**
  * @deprecated Use `DescriptorWalletLike` instead.
@@ -5710,13 +5221,13 @@ export class DescriptorWallet extends UniffiAbstractObject implements Descriptor
    * leaving the others as they are. Async only to match [`FundingWallet`];
    * nothing in it waits.
    */
-  async signFundingPsbt(psbt: Uint8Array, asyncOpts_?: { signal: AbortSignal }): Promise<Uint8Array> /*throws*/ {
+  async signFundingPsbt(psbt: Psbt, asyncOpts_?: { signal: AbortSignal }): Promise<Psbt> /*throws*/ {
     return await uniffiRustCallAsync(
       /*rustCaller:*/ uniffiCaller,
       /*rustFutureFunc:*/ () => {
         return nativeModule().uniffi_ddk_ffi_fn_method_descriptorwallet_sign_funding_psbt(
           uniffiTypeDescriptorWalletObjectFactory.clonePointer(this),
-          FfiConverterUint8Array.lower(psbt, nativeModule().rustbuffer_alloc),
+          FfiConverterTypePsbt.lower(psbt, nativeModule().rustbuffer_alloc),
         )
       },
       /*pollFunc:*/ nativeModule().ffi_ddk_ffi_rust_future_poll_rust_buffer,
@@ -5733,7 +5244,7 @@ export class DescriptorWallet extends UniffiAbstractObject implements Descriptor
       // already JS-owned.
       /*liftFunc:*/ (__rb) => {
         try {
-          return FfiConverterUint8Array.lift(__rb)
+          return FfiConverterTypePsbt.lift(__rb)
         } finally {
           nativeModule().rustbuffer_free(__rb)
         }
@@ -5825,11 +5336,11 @@ const FfiConverterTypeDescriptorWallet = new FfiConverterObject(uniffiTypeDescri
 
 export interface FundingWallet {
   /**
-   * Sign and finalize the inputs this wallet owns in a BIP-174 funding PSBT
-   * and return it. Inputs it does not own, including the 2-of-2 splice
-   * inputs, must be left as they are.
+   * Sign the inputs this wallet owns in a funding PSBT and return it.
+   * Finalizing them is optional. Inputs it does not own, including the
+   * 2-of-2 splice inputs, must be left as they are.
    */
-  signFundingPsbt(psbt: Uint8Array, asyncOpts_?: { signal: AbortSignal }) /*throws*/ : Promise<Uint8Array>
+  signFundingPsbt(psbt: Psbt, asyncOpts_?: { signal: AbortSignal }) /*throws*/ : Promise<Psbt>
 }
 
 export class FundingWalletImpl extends UniffiAbstractObject implements FundingWallet {
@@ -5844,17 +5355,17 @@ export class FundingWalletImpl extends UniffiAbstractObject implements FundingWa
   }
 
   /**
-   * Sign and finalize the inputs this wallet owns in a BIP-174 funding PSBT
-   * and return it. Inputs it does not own, including the 2-of-2 splice
-   * inputs, must be left as they are.
+   * Sign the inputs this wallet owns in a funding PSBT and return it.
+   * Finalizing them is optional. Inputs it does not own, including the
+   * 2-of-2 splice inputs, must be left as they are.
    */
-  async signFundingPsbt(psbt: Uint8Array, asyncOpts_?: { signal: AbortSignal }): Promise<Uint8Array> /*throws*/ {
+  async signFundingPsbt(psbt: Psbt, asyncOpts_?: { signal: AbortSignal }): Promise<Psbt> /*throws*/ {
     return await uniffiRustCallAsync(
       /*rustCaller:*/ uniffiCaller,
       /*rustFutureFunc:*/ () => {
         return nativeModule().uniffi_ddk_ffi_fn_method_fundingwallet_sign_funding_psbt(
           uniffiTypeFundingWalletImplObjectFactory.clonePointer(this),
-          FfiConverterUint8Array.lower(psbt, nativeModule().rustbuffer_alloc),
+          FfiConverterTypePsbt.lower(psbt, nativeModule().rustbuffer_alloc),
         )
       },
       /*pollFunc:*/ nativeModule().ffi_ddk_ffi_rust_future_poll_rust_buffer,
@@ -5871,7 +5382,7 @@ export class FundingWalletImpl extends UniffiAbstractObject implements FundingWa
       // already JS-owned.
       /*liftFunc:*/ (__rb) => {
         try {
-          return FfiConverterUint8Array.lift(__rb)
+          return FfiConverterTypePsbt.lift(__rb)
         } finally {
           nativeModule().rustbuffer_free(__rb)
         }
@@ -5974,16 +5485,16 @@ const uniffiCallbackInterfaceFundingWallet: { vtable: any; register: () => void 
       uniffiFutureCallback: UniffiForeignFutureCompleterustBuffer,
       uniffiCallbackData: bigint,
     ) => {
-      const uniffiMakeCall = async (signal: AbortSignal): Promise<Uint8Array> => {
+      const uniffiMakeCall = async (signal: AbortSignal): Promise<Psbt> => {
         const jsCallback = FfiConverterTypeFundingWallet.lift(uniffiHandle)
-        return await jsCallback.signFundingPsbt(FfiConverterUint8Array.lift(psbt), { signal })
+        return await jsCallback.signFundingPsbt(FfiConverterTypePsbt.lift(psbt), { signal })
       }
-      const uniffiHandleSuccess = (returnValue: Uint8Array) => {
+      const uniffiHandleSuccess = (returnValue: Psbt) => {
         uniffiFutureCallback.call(
           uniffiFutureCallback,
           uniffiCallbackData,
           /* UniffiForeignFutureResultRustBuffer */ {
-            return_value: FfiConverterUint8Array.lower(returnValue, nativeModule().rustbuffer_alloc),
+            return_value: FfiConverterTypePsbt.lower(returnValue, nativeModule().rustbuffer_alloc),
             call_status: uniffiCaller.createCallStatus(),
           },
         )
@@ -6028,9 +5539,9 @@ const uniffiCallbackInterfaceFundingWallet: { vtable: any; register: () => void 
  * The constructor imports a key; signing never exports it.
  */
 export interface PrivateKeySignerLike {
-  publicKey(): Uint8Array
-  signAdaptor(sighash: Uint8Array, adaptorPoint: Uint8Array) /*throws*/ : Uint8Array
-  signEcdsa(sighash: Uint8Array) /*throws*/ : Uint8Array
+  publicKey(): PublicKey
+  signAdaptor(sighash: Uint8Array, adaptorPoint: PublicKey) /*throws*/ : AdaptorSignature
+  signEcdsa(sighash: Uint8Array) /*throws*/ : Signature
 }
 /**
  * @deprecated Use `PrivateKeySignerLike` instead.
@@ -6052,13 +5563,13 @@ export class PrivateKeySigner extends UniffiAbstractObject implements PrivateKey
     this[destructorGuardSymbol] = uniffiTypePrivateKeySignerObjectFactory.bless(pointer)
   }
 
-  static fromSecretKey(secretKey: Uint8Array): PrivateKeySignerLike /*throws*/ {
+  static fromSecretKey(secretKey: SecretKey): PrivateKeySignerLike /*throws*/ {
     return FfiConverterTypePrivateKeySigner.lift(
       uniffiCaller.rustCallWithError(
         /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
         /*caller:*/ (callStatus) => {
           return nativeModule().uniffi_ddk_ffi_fn_constructor_privatekeysigner_from_secret_key(
-            FfiConverterUint8Array.lower(secretKey, nativeModule().rustbuffer_alloc),
+            FfiConverterTypeSecretKey.lower(secretKey, nativeModule().rustbuffer_alloc),
             callStatus,
           )
         },
@@ -6067,7 +5578,7 @@ export class PrivateKeySigner extends UniffiAbstractObject implements PrivateKey
     )
   }
 
-  publicKey(): Uint8Array {
+  publicKey(): PublicKey {
     const __rb: Uint8Array = uniffiCaller.rustCall(
       /*caller:*/ (callStatus) => {
         return nativeModule().uniffi_ddk_ffi_fn_method_privatekeysigner_public_key(
@@ -6078,33 +5589,33 @@ export class PrivateKeySigner extends UniffiAbstractObject implements PrivateKey
       /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     )
     try {
-      return FfiConverterUint8Array.lift(__rb)
+      return FfiConverterTypePublicKey.lift(__rb)
     } finally {
       nativeModule().rustbuffer_free(__rb)
     }
   }
 
-  signAdaptor(sighash: Uint8Array, adaptorPoint: Uint8Array): Uint8Array /*throws*/ {
+  signAdaptor(sighash: Uint8Array, adaptorPoint: PublicKey): AdaptorSignature /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
       /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
       /*caller:*/ (callStatus) => {
         return nativeModule().uniffi_ddk_ffi_fn_method_privatekeysigner_sign_adaptor(
           uniffiTypePrivateKeySignerObjectFactory.clonePointer(this),
           FfiConverterUint8Array.lower(sighash, nativeModule().rustbuffer_alloc),
-          FfiConverterUint8Array.lower(adaptorPoint, nativeModule().rustbuffer_alloc),
+          FfiConverterTypePublicKey.lower(adaptorPoint, nativeModule().rustbuffer_alloc),
           callStatus,
         )
       },
       /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     )
     try {
-      return FfiConverterUint8Array.lift(__rb)
+      return FfiConverterTypeAdaptorSignature.lift(__rb)
     } finally {
       nativeModule().rustbuffer_free(__rb)
     }
   }
 
-  signEcdsa(sighash: Uint8Array): Uint8Array /*throws*/ {
+  signEcdsa(sighash: Uint8Array): Signature /*throws*/ {
     const __rb: Uint8Array = uniffiCaller.rustCallWithError(
       /*liftError:*/ FfiConverterTypeContractError.lift.bind(FfiConverterTypeContractError),
       /*caller:*/ (callStatus) => {
@@ -6117,7 +5628,7 @@ export class PrivateKeySigner extends UniffiAbstractObject implements PrivateKey
       /*liftString:*/ FfiConverterString.lift.bind(FfiConverterString),
     )
     try {
-      return FfiConverterUint8Array.lift(__rb)
+      return FfiConverterTypeSignature.lift(__rb)
     } finally {
       nativeModule().rustbuffer_free(__rb)
     }
@@ -6351,29 +5862,29 @@ const uniffiTypeSignersObjectFactory: UniffiObjectFactory<SignersLike> = (() => 
 })()
 const FfiConverterTypeSigners = new FfiConverterObject(uniffiTypeSignersObjectFactory)
 
-// FfiConverter for Array<Uint8Array>
-const FfiConverterSequenceBytes = new FfiConverterArray(FfiConverterUint8Array)
+// FfiConverter for Array<FundingInput>
+const FfiConverterSequenceTypeFundingInput = new FfiConverterArray(FfiConverterTypeFundingInput)
 
 // FfiConverter for bigint | undefined
 const FfiConverterOptionalUInt64 = new FfiConverterOptional(FfiConverterUInt64)
 
-// FfiConverter for Array<TxInput>
-const FfiConverterSequenceTypeTxInput = new FfiConverterArray(FfiConverterTypeTxInput)
+// FfiConverter for Array<Psbt>
+const FfiConverterSequenceTypePsbt = new FfiConverterArray(FfiConverterTypePsbt)
 
-// FfiConverter for Array<TxOutput>
-const FfiConverterSequenceTypeTxOutput = new FfiConverterArray(FfiConverterTypeTxOutput)
+// FfiConverter for Array<AdaptorPoint>
+const FfiConverterSequenceTypeAdaptorPoint = new FfiConverterArray(FfiConverterTypeAdaptorPoint)
+
+// FfiConverter for Array<WalletInput>
+const FfiConverterSequenceTypeWalletInput = new FfiConverterArray(FfiConverterTypeWalletInput)
+
+// FfiConverter for Array<SpliceInput>
+const FfiConverterSequenceTypeSpliceInput = new FfiConverterArray(FfiConverterTypeSpliceInput)
 
 // FfiConverter for Array<Transaction>
 const FfiConverterSequenceTypeTransaction = new FfiConverterArray(FfiConverterTypeTransaction)
 
-// FfiConverter for string | undefined
-const FfiConverterOptionalString = new FfiConverterOptional(FfiConverterString)
-
-// FfiConverter for Array<PayoutRow>
-const FfiConverterSequenceTypePayoutRow = new FfiConverterArray(FfiConverterTypePayoutRow)
-
-// FfiConverter for Uint8Array | undefined
-const FfiConverterOptionalBytes = new FfiConverterOptional(FfiConverterUint8Array)
+// FfiConverter for ScriptBuf | undefined
+const FfiConverterOptionalTypeScriptBuf = new FfiConverterOptional(FfiConverterTypeScriptBuf)
 
 // FfiConverter for Array<TxInputInfo>
 const FfiConverterSequenceTypeTxInputInfo = new FfiConverterArray(FfiConverterTypeTxInputInfo)
@@ -6381,32 +5892,38 @@ const FfiConverterSequenceTypeTxInputInfo = new FfiConverterArray(FfiConverterTy
 // FfiConverter for Array<DlcInputInfo>
 const FfiConverterSequenceTypeDlcInputInfo = new FfiConverterArray(FfiConverterTypeDlcInputInfo)
 
-// FfiConverter for Array<CetSigningRequest>
-const FfiConverterSequenceTypeCetSigningRequest = new FfiConverterArray(FfiConverterTypeCetSigningRequest)
+// FfiConverter for Array<Payout>
+const FfiConverterSequenceTypePayout = new FfiConverterArray(FfiConverterTypePayout)
 
-// FfiConverter for Array<DlcInputSigningRequest>
-const FfiConverterSequenceTypeDlcInputSigningRequest = new FfiConverterArray(FfiConverterTypeDlcInputSigningRequest)
+// FfiConverter for FeeRule | undefined
+const FfiConverterOptionalTypeFeeRule = new FfiConverterOptional(FfiConverterTypeFeeRule)
 
-// FfiConverter for Array<DlcInputSignature>
-const FfiConverterSequenceTypeDlcInputSignature = new FfiConverterArray(FfiConverterTypeDlcInputSignature)
+// FfiConverter for string | undefined
+const FfiConverterOptionalString = new FfiConverterOptional(FfiConverterString)
 
-// FfiConverter for Array<OracleAttestationRef>
-const FfiConverterSequenceTypeOracleAttestationRef = new FfiConverterArray(FfiConverterTypeOracleAttestationRef)
-
-// FfiConverter for Array<OracleInfo>
-const FfiConverterSequenceTypeOracleInfo = new FfiConverterArray(FfiConverterTypeOracleInfo)
-
-// FfiConverter for Array<Array<Uint8Array>>
-const FfiConverterSequenceSequenceBytes = new FfiConverterArray(FfiConverterSequenceBytes)
-
-// FfiConverter for Array<Array<Array<Uint8Array>>>
-const FfiConverterSequenceSequenceSequenceBytes = new FfiConverterArray(FfiConverterSequenceSequenceBytes)
+// FfiConverter for Array<PayoutRow>
+const FfiConverterSequenceTypePayoutRow = new FfiConverterArray(FfiConverterTypePayoutRow)
 
 // FfiConverter for Array<AdaptorSignature>
 const FfiConverterSequenceTypeAdaptorSignature = new FfiConverterArray(FfiConverterTypeAdaptorSignature)
 
-// FfiConverter for Array<Payout>
-const FfiConverterSequenceTypePayout = new FfiConverterArray(FfiConverterTypePayout)
+// FfiConverter for Uint8Array | undefined
+const FfiConverterOptionalBytes = new FfiConverterOptional(FfiConverterUint8Array)
+
+// FfiConverter for number | undefined
+const FfiConverterOptionalUInt32 = new FfiConverterOptional(FfiConverterUInt32)
+
+// FfiConverter for number | undefined
+const FfiConverterOptionalUInt16 = new FfiConverterOptional(FfiConverterUInt16)
+
+// FfiConverter for SignMessage | undefined
+const FfiConverterOptionalTypeSignMessage = new FfiConverterOptional(FfiConverterTypeSignMessage)
+
+// FfiConverter for Array<Uint8Array>
+const FfiConverterSequenceBytes = new FfiConverterArray(FfiConverterUint8Array)
+
+// FfiConverter for Array<OracleAttestationRef>
+const FfiConverterSequenceTypeOracleAttestationRef = new FfiConverterArray(FfiConverterTypeOracleAttestationRef)
 
 /**
  * This should be called before anything else.
@@ -6426,225 +5943,173 @@ function uniffiEnsureInitialized() {
   if (bindingsContractVersion !== scaffoldingContractVersion) {
     throw new UniffiInternalError.ContractVersionMismatch(scaffoldingContractVersion, bindingsContractVersion)
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_accept_offer() !== 30056) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_accept_offer() !== 50161) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_accept_offer')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_chain_hash_from_network() !== 782) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_accept_request() !== 29843) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_accept_request')
+  }
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_build_dlc_transactions() !== 34234) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_build_dlc_transactions')
+  }
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_cet_adaptor_points() !== 16901) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_cet_adaptor_points')
+  }
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_chain_hash_from_network() !== 31583) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_chain_hash_from_network')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_complete_accept_offer() !== 8375) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_complete_accept_offer')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_complete_accept() !== 31759) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_complete_accept')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_complete_sign_accept() !== 21920) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_complete_sign_accept')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_complete_finalize() !== 64256) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_complete_finalize')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_compute_contract_id() !== 7849) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_complete_sign() !== 60220) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_complete_sign')
+  }
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_compute_contract_id() !== 35065) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_compute_contract_id')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_contract_cet_transaction() !== 49373) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_contract_cet_transaction')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_contract_info_payouts() !== 5148) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_contract_info_payouts() !== 44017) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_contract_info_payouts')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_contract_refund_transaction() !== 1019) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_contract_refund_transaction')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_contract_transactions() !== 32086) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_contract_transactions')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_convert_mnemonic_to_seed() !== 29793) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_convert_mnemonic_to_seed() !== 995) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_convert_mnemonic_to_seed')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_cet() !== 62951) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_cet')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_cet_adaptor_points_from_oracle_info() !== 14977) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_create_cet_adaptor_points_from_oracle_info',
-    )
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_oracle_info() !== 5605) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_oracle_info',
-    )
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_points() !== 39452) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_points',
-    )
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_cets() !== 22051) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_cets')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_dlc_splice_input() !== 63340) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_dlc_splice_input() !== 20038) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_dlc_splice_input')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_dlc_transactions() !== 28858) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_dlc_transactions')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_dlc_transactions_with_fee_rule() !== 47463) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_create_dlc_transactions_with_fee_rule',
-    )
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_extkey_from_parent_path() !== 23090) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_extkey_from_parent_path() !== 53395) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_extkey_from_parent_path')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_extkey_from_seed() !== 45469) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_extkey_from_seed() !== 23589) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_extkey_from_seed')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_fund_tx_locking_script() !== 37235) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_fund_tx_locking_script')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_funding_psbt() !== 30465) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_funding_psbt')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_offer() !== 39327) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_offer() !== 61511) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_offer')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_refund_transaction() !== 40230) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_refund_transaction')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_decrypt_adaptor_signature() !== 18621) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_decrypt_adaptor_signature')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions() !== 18672) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_finalize_request() !== 61724) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_finalize_request')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions_with_fee_rule() !== 58022) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions_with_fee_rule',
-    )
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_create_xpriv_from_parent_path() !== 7895) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_create_xpriv_from_parent_path')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_dlc_input_max_witness_len() !== 51405) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_dlc_input_max_witness_len')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_dlc_transactions_from_messages() !== 56492) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_dlc_transactions_from_messages')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_dlc_transactions_from_signed_messages() !== 1794) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_dlc_transactions_from_signed_messages',
-    )
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_extract_ecdsa_signature_from_oracle_signatures() !== 4868) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_extract_ecdsa_signature_from_oracle_signatures',
-    )
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_finalize_sign() !== 20621) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_finalize_sign() !== 6586) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_finalize_sign')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_finalize_sign_with_signatures() !== 57917) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_finalize_sign_with_signatures')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_funding_input() !== 64911) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_funding_input() !== 55727) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_funding_input')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_get_pubkey_from_extkey() !== 18050) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_get_pubkey_from_extkey() !== 46908) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_get_pubkey_from_extkey')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_get_total_input_vsize() !== 2998) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_get_total_input_vsize')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_get_xpub_from_xpriv() !== 8843) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_get_xpub_from_xpriv() !== 43507) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_get_xpub_from_xpriv')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_offer_temporary_contract_id() !== 26687) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_offer_temporary_contract_id() !== 61792) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_offer_temporary_contract_id')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_prepare_accept_offer() !== 6591) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_prepare_accept_offer')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_settle_cet() !== 18255) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_settle_cet')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_prepare_finalize_sign() !== 34574) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_prepare_finalize_sign')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_settle_refund() !== 59453) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_settle_refund')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_prepare_sign_accept() !== 27065) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_prepare_sign_accept')
-  }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_sign_accept() !== 38313) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_sign_accept() !== 17765) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_sign_accept')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_spliced_contract_ids() !== 47845) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_sign_cet_adaptors() !== 61650) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_sign_cet_adaptors')
+  }
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_sign_contract() !== 65207) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_sign_contract')
+  }
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_sign_request() !== 23401) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_sign_request')
+  }
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_spliced_contract_ids() !== 45281) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_spliced_contract_ids')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_validate_accept() !== 9081) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_validate_accept() !== 12034) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_validate_accept')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_validate_offer() !== 52678) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_validate_offer() !== 18891) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_validate_offer')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_validate_sign() !== 7419) {
-    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_validate_sign')
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_verify_cet_adaptors() !== 8072) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_verify_cet_adaptors')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_func_verify_cet_adaptor_sigs_from_oracle_info() !== 32235) {
-    throw new UniffiInternalError.ApiChecksumMismatch(
-      'uniffi_ddk_ffi_checksum_func_verify_cet_adaptor_sigs_from_oracle_info',
-    )
+  if (nativeModule().uniffi_ddk_ffi_checksum_func_verify_contract() !== 55593) {
+    throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_verify_contract')
   }
   if (nativeModule().uniffi_ddk_ffi_checksum_func_version() !== 2994) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_func_version')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_descriptor() !== 47034) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_descriptor() !== 3482) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_descriptor',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_mnemonic() !== 47667) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_mnemonic() !== 13726) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_mnemonic',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_seed() !== 47192) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_seed() !== 59586) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_seed',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_xprv() !== 7002) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_xprv() !== 61217) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_xprv',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractkeyprovider_funding_pubkey() !== 27722) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractkeyprovider_funding_pubkey() !== 9656) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_method_contractkeyprovider_funding_pubkey',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractkeyprovider_get_signer() !== 12380) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractkeyprovider_get_signer() !== 25851) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_method_contractkeyprovider_get_signer')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractsigner_sign_ecdsa() !== 10248) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractsigner_sign_ecdsa() !== 64120) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_method_contractsigner_sign_ecdsa')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractsigner_sign_adaptor() !== 11213) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractsigner_sign_adaptor() !== 51725) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_method_contractsigner_sign_adaptor')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractsignerprovider_get_signer() !== 42758) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_contractsignerprovider_get_signer() !== 43704) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_method_contractsignerprovider_get_signer',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_descriptorwallet_new() !== 16320) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_descriptorwallet_new() !== 38072) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_constructor_descriptorwallet_new')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_descriptorwallet_sign_funding_psbt() !== 24665) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_descriptorwallet_sign_funding_psbt() !== 57348) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_method_descriptorwallet_sign_funding_psbt',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_fundingwallet_sign_funding_psbt() !== 61817) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_fundingwallet_sign_funding_psbt() !== 52720) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_method_fundingwallet_sign_funding_psbt')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_privatekeysigner_from_secret_key() !== 40969) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_constructor_privatekeysigner_from_secret_key() !== 59486) {
     throw new UniffiInternalError.ApiChecksumMismatch(
       'uniffi_ddk_ffi_checksum_constructor_privatekeysigner_from_secret_key',
     )
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_privatekeysigner_public_key() !== 14740) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_privatekeysigner_public_key() !== 60345) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_method_privatekeysigner_public_key')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_privatekeysigner_sign_adaptor() !== 40701) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_privatekeysigner_sign_adaptor() !== 22687) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_method_privatekeysigner_sign_adaptor')
   }
-  if (nativeModule().uniffi_ddk_ffi_checksum_method_privatekeysigner_sign_ecdsa() !== 52087) {
+  if (nativeModule().uniffi_ddk_ffi_checksum_method_privatekeysigner_sign_ecdsa() !== 56587) {
     throw new UniffiInternalError.ApiChecksumMismatch('uniffi_ddk_ffi_checksum_method_privatekeysigner_sign_ecdsa')
   }
   if (nativeModule().uniffi_ddk_ffi_checksum_constructor_signers_new() !== 56442) {
@@ -6662,13 +6127,17 @@ function uniffiEnsureInitialized() {
 export default Object.freeze({
   initialize: uniffiEnsureInitialized,
   converters: {
+    FfiConverterTypeAcceptMessage,
     FfiConverterTypeAcceptOfferParams,
+    FfiConverterTypeAcceptRequest,
     FfiConverterTypeAcceptResult,
+    FfiConverterTypeAdaptorPoint,
     FfiConverterTypeAdaptorSignature,
-    FfiConverterTypeCetAdaptorSignatureDebugInfo,
-    FfiConverterTypeCetSigningRequest,
-    FfiConverterTypeChangeOutputAndFees,
+    FfiConverterTypeAmount,
+    FfiConverterTypeBuildDlcTransactionsParams,
+    FfiConverterTypeCetAdaptors,
     FfiConverterTypeContractError,
+    FfiConverterTypeContractInfo,
     FfiConverterTypeContractKeyProvider,
     FfiConverterTypeContractKeyRequest,
     FfiConverterTypeContractPartyParams,
@@ -6676,33 +6145,38 @@ export default Object.freeze({
     FfiConverterTypeContractSignatures,
     FfiConverterTypeContractSigner,
     FfiConverterTypeContractSignerProvider,
+    FfiConverterTypeContractSigningRequest,
     FfiConverterTypeCreateOfferParams,
-    FfiConverterTypeDLCError,
     FfiConverterTypeDescriptorWallet,
     FfiConverterTypeDlcInputInfo,
-    FfiConverterTypeDlcInputSignature,
-    FfiConverterTypeDlcInputSigningRequest,
     FfiConverterTypeDlcTransactions,
-    FfiConverterTypeExtendedKey,
     FfiConverterTypeFeeRule,
+    FfiConverterTypeFundingInput,
+    FfiConverterTypeFundingInputParams,
+    FfiConverterTypeFundingSigningRequest,
     FfiConverterTypeFundingWallet,
+    FfiConverterTypeOfferMessage,
+    FfiConverterTypeOracleAttestation,
     FfiConverterTypeOracleAttestationRef,
-    FfiConverterTypeOracleInfo,
     FfiConverterTypeParty,
     FfiConverterTypePartyParams,
     FfiConverterTypePayout,
     FfiConverterTypePayoutRow,
-    FfiConverterTypePreparedContract,
     FfiConverterTypePrivateKeySigner,
+    FfiConverterTypePsbt,
+    FfiConverterTypePublicKey,
+    FfiConverterTypeScriptBuf,
+    FfiConverterTypeSecretKey,
+    FfiConverterTypeSignMessage,
+    FfiConverterTypeSignRequest,
     FfiConverterTypeSignResult,
+    FfiConverterTypeSignature,
     FfiConverterTypeSigners,
-    FfiConverterTypeSigningContext,
-    FfiConverterTypeSigningRequest,
-    FfiConverterTypeSigningResponse,
-    FfiConverterTypeSpliceSigningRequest,
+    FfiConverterTypeSpliceInput,
     FfiConverterTypeTransaction,
-    FfiConverterTypeTxInput,
     FfiConverterTypeTxInputInfo,
-    FfiConverterTypeTxOutput,
+    FfiConverterTypeTxid,
+    FfiConverterTypeVerifiedContract,
+    FfiConverterTypeWalletInput,
   },
 })
