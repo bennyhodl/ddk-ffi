@@ -42,6 +42,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { Transaction } from 'bitcoinjs-lib';
 import {
   ContractKeyProvider,
   DescriptorWallet,
@@ -53,7 +54,7 @@ import {
   acceptOffer,
   validateAccept,
   signAccept,
-  validateSign,
+  verifyContract,
   finalizeSign,
   computeContractId,
   offerTemporaryContractId,
@@ -238,14 +239,11 @@ export default function App() {
         FUNDING_UTXO_SATS,
         offerer.scriptPubkey
       );
-      const funding = fundingInput(
-        prevTx,
-        0, // vout
-        FUNDING_INPUT_SERIAL_ID,
-        0xffffffff, // sequence
-        108, // max witness length (P2WPKH)
-        new ArrayBuffer(0) // no redeem script
-      );
+      const funding = fundingInput({
+        previousTransaction: Transaction.fromHex(toHex(prevTx)),
+        vout: 0,
+        inputSerialId: FUNDING_INPUT_SERIAL_ID,
+      });
 
       // 1) Offer — single-funded: the offerer contributes all the collateral.
       const offer = createOffer({
@@ -311,7 +309,7 @@ export default function App() {
       const signResult = await signAccept(offer, accept, offererSigners);
 
       // The acceptor independently validates the sign before finalizing.
-      validateSign(offer, accept, signResult.sign);
+      verifyContract(offer, accept, signResult.sign);
 
       // The stable contract id (from offer + accept) — a natural storage key.
       const contractId = toHex(computeContractId(offer, accept));
@@ -414,7 +412,7 @@ export default function App() {
               <Field label="Contract id" value={result.contractId} mono />
               <Text style={styles.note}>
                 Each message was validated independently (validateOffer /
-                validateAccept / validateSign) — the same checks the lifecycle
+                validateAccept / verifyContract) — the same checks the lifecycle
                 runs, callable on stored or received messages at any time.
               </Text>
             </View>

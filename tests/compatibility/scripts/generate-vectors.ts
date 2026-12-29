@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import * as ddk from '@bennyblader/ddk'
+import { Transaction } from 'bitcoinjs-lib'
 
 import { nodeDlc } from '../src/bal.js'
 import {
@@ -27,7 +28,7 @@ import {
   REPO_ROOT,
 } from '../src/config.js'
 import { DdkParty } from '../src/ddk.js'
-import { fundVout, syntheticFundedInput, txidOf } from '../src/flow.js'
+import { fundVout, syntheticFundedInput } from '../src/flow.js'
 import {
   fromHexString,
   buildAccept,
@@ -98,15 +99,22 @@ const vectors: CompatVectors = {
     attestationHex: tlvBody(attestation2.serialize()).toString('hex'),
     attestedOutcome: 'up',
   },
-  transcript: { offerHex: '', acceptHex: '', signHex: '', offer2Hex: '', accept2Hex: '', sign2Hex: '' },
+  transcript: {
+    offerHex: '',
+    acceptHex: '',
+    signHex: '',
+    offer2Hex: '',
+    accept2Hex: '',
+    sign2Hex: '',
+  },
   expected: {},
 }
 
 // --- generate the message transcript (adaptor signatures are randomized, so
 // these bytes exist only in this file once committed) ---
 {
-  const offer = buildOffer(ddk, vectors)
-  const { accept } = buildAccept(ddk, vectors, offer)
+  const offer = buildOffer(ddk, Transaction, vectors)
+  const { accept } = buildAccept(ddk, Transaction, vectors, offer)
   const sign = (await ddk.signAccept(offer, accept, offerer.signers)).sign
 
   const { offer2 } = buildSpliceOffer(ddk, vectors, offer, accept, sign)
@@ -124,9 +132,9 @@ const vectors: CompatVectors = {
 }
 
 // Derive the expected artifacts, then re-run to prove they are deterministic.
-vectors.expected = await runDdkReplay(ddk, vectors)
+vectors.expected = await runDdkReplay(ddk, Transaction, vectors)
 {
-  const second = await runDdkReplay(ddk, vectors)
+  const second = await runDdkReplay(ddk, Transaction, vectors)
   for (const [key, value] of Object.entries(vectors.expected)) {
     if (second[key] !== value) {
       throw new Error(`expected artifact ${key} is not deterministic across replays`)
@@ -167,13 +175,10 @@ attestation2.validate(announcement2)
 
 {
   // Contract id agrees with the reference XOR derivation.
-  const transactions = ddk.dlcTransactionsFromMessages(
-    buf(vectors.transcript.offerHex),
-    buf(vectors.transcript.acceptHex),
-  )
+  const transactions = ddk.contractTransactions(buf(vectors.transcript.offerHex), buf(vectors.transcript.acceptHex))
   const reference = referenceContractId(
-    buf(txidOf(transactions.fund.rawBytes)),
-    fundVout(transactions.fund.rawBytes, transactions.fundingWitnessScript),
+    buf(transactions.fund.getId()),
+    fundVout(transactions.fund, transactions.fundingWitnessScript),
     buf(vectors.contract.offerTempIdHex),
   ).toString('hex')
   assertEqual('contractIdHex reference', vectors.expected.contractIdHex!, reference)

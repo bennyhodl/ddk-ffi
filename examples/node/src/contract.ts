@@ -21,14 +21,14 @@ import {
   acceptOffer,
   validateAccept,
   signAccept,
-  validateSign,
+  verifyContract,
   finalizeSign,
-  contractCetTransaction,
-  contractRefundTransaction,
-  computeContractId,
+  settleCet,
+  settleRefund,
   offerTemporaryContractId,
   contractInfoPayouts,
 } from '@bennyblader/ddk'
+import { Transaction } from 'bitcoinjs-lib'
 
 // Fixtures, all DEMO ONLY. Regenerate the hex ones with
 // `cargo test print_example_fixtures -- --ignored --nocapture` in ffi/.
@@ -72,7 +72,11 @@ const spk = Buffer.from(P2WPKH_SPK_HEX, 'hex')
 console.log(`Offerer funding pubkey: ${hex(offererKeys.fundingPubkey(offerTempId))}`)
 
 // 2) Build and validate an offer (single-funded: offerer contributes all collateral).
-const funding = fundingInput(Buffer.from(PREV_TX_HEX, 'hex'), 0, FUNDING_SERIAL, 0xffffffff, 108, Buffer.alloc(0))
+const funding = fundingInput({
+  previousTransaction: Transaction.fromHex(PREV_TX_HEX),
+  vout: 0,
+  inputSerialId: FUNDING_SERIAL,
+})
 const offer = createOffer({
   chainHash: chainHashFromNetwork('regtest'),
   temporaryContractId: offerTempId,
@@ -128,14 +132,14 @@ console.log('✅ validateAccept passed')
 const accept = acceptResult.accept
 const signResult = await signAccept(offer, accept, offererSigners)
 console.log(`✅ signAccept   -> SignDlc (${signResult.sign.length} bytes)`)
-validateSign(offer, accept, signResult.sign)
-console.log('✅ validateSign passed')
+const { contractId } = verifyContract(offer, accept, signResult.sign)
+console.log('✅ verifyContract passed')
 
 const fundingTx = await finalizeSign(offer, accept, signResult.sign, acceptorSigners)
-console.log(`✅ finalizeSign -> signed funding transaction (${fundingTx.length} bytes)`)
+console.log(`✅ finalizeSign -> signed funding transaction ${fundingTx.getId()}`)
 
 // 5) Inspect: contract id + the payout table for display.
-console.log(`\nContract id: ${hex(computeContractId(offer, accept))}`)
+console.log(`\nContract id: ${hex(contractId)}`)
 const payouts = contractInfoPayouts(Buffer.from(CONTRACT_INFO_HEX, 'hex'))
 console.log(`Payout table (${payouts.isEnum ? 'enum' : 'numeric'}, total ${payouts.totalCollateralSats} sats):`)
 for (const row of payouts.rows) {
@@ -150,12 +154,12 @@ for (const row of payouts.rows) {
 //    offer's cetLocktime and the refund its refundLocktime, and deciding which
 //    path to take is the caller's policy.
 console.log('')
-const cet = contractCetTransaction(offer, accept, signResult.sign, [
+const cet = settleCet(offer, accept, signResult.sign, [
   { oracleIndex: 0, attestation: Buffer.from(ATTESTATION_UP_HEX, 'hex') },
 ])
-console.log(`✅ contractCetTransaction    -> CET for the attested "up" (${cet.length} bytes), both signatures from the messages`)
+console.log(`✅ settleCet    -> CET for the attested "up" (${cet.getId()}), both signatures from the messages`)
 
-const refund = contractRefundTransaction(offer, accept, signResult.sign)
-console.log(`✅ contractRefundTransaction -> refund transaction (${refund.length} bytes)`)
+const refund = settleRefund(offer, accept, signResult.sign)
+console.log(`✅ settleRefund -> refund transaction (${refund.getId()})`)
 
 console.log('\n✅ Stateless contract API works in Node — offer to settlement.')

@@ -1,7 +1,7 @@
 import { createBalParty, getBalInput, nodeDlc, type BalParty } from './bal.js'
 import { MAX_TIMEOUT_INTERVAL, MIN_TIMEOUT_INTERVAL, NOW_UNIX } from './config.js'
 import { ddk, DdkParty, type DdkFundedInput } from './ddk.js'
-import { fundVout, makeDdkOffer, txidOf } from './flow.js'
+import { fundVout, makeDdkOffer } from './flow.js'
 import type { BitcoindRpc } from './rpc.js'
 import type { EnumScenario } from './scenario.js'
 import { bytes, hex, tempId } from './util.js'
@@ -18,7 +18,7 @@ export interface CrossContract {
   balSign: any
   balTransactions: any
   /** ddk's independently rebuilt transaction set. */
-  ddkTransactions: ReturnType<typeof ddk.dlcTransactionsFromMessages>
+  ddkTransactions: ddk.DlcTransactions
   fundTxId: string
   /** The ddk party and the temp id that derives its keys in this contract. */
   ddkParty: DdkParty
@@ -29,21 +29,21 @@ export interface CrossContract {
 function crossCheckTransactions(balTransactions: any, ddkTransactions: CrossContract['ddkTransactions']): void {
   const balFund = balTransactions.fundTx.serialize().toString('hex')
   const balRefund = balTransactions.refundTx.serialize().toString('hex')
-  if (balFund !== hex(ddkTransactions.fund.rawBytes)) {
-    throw new Error(`fund tx mismatch:\n BAL ${balFund}\n ddk ${hex(ddkTransactions.fund.rawBytes)}`)
+  if (balFund !== ddkTransactions.fund.toHex()) {
+    throw new Error(`fund tx mismatch:\n BAL ${balFund}\n ddk ${ddkTransactions.fund.toHex()}`)
   }
-  if (balRefund !== hex(ddkTransactions.refund.rawBytes)) {
-    throw new Error(`refund tx mismatch:\n BAL ${balRefund}\n ddk ${hex(ddkTransactions.refund.rawBytes)}`)
+  if (balRefund !== ddkTransactions.refund.toHex()) {
+    throw new Error(`refund tx mismatch:\n BAL ${balRefund}\n ddk ${ddkTransactions.refund.toHex()}`)
   }
   if (balTransactions.cets.length !== ddkTransactions.cets.length) {
     throw new Error(`CET count mismatch: BAL ${balTransactions.cets.length} vs ddk ${ddkTransactions.cets.length}`)
   }
   balTransactions.cets.forEach((cet: any, i: number) => {
-    if (cet.serialize().toString('hex') !== hex(ddkTransactions.cets[i]!.rawBytes)) {
+    if (cet.serialize().toString('hex') !== ddkTransactions.cets[i]!.toHex()) {
       throw new Error(`CET ${i} mismatch`)
     }
   })
-  const ddkVout = fundVout(ddkTransactions.fund.rawBytes, ddkTransactions.fundingWitnessScript)
+  const ddkVout = fundVout(ddkTransactions.fund, ddkTransactions.fundingWitnessScript)
   if (balTransactions.fundTxVout !== ddkVout) {
     throw new Error(`fund vout mismatch: BAL ${balTransactions.fundTxVout} vs ddk ${ddkVout}`)
   }
@@ -159,9 +159,9 @@ export async function enterDdkOfferBalAccept(
   const fundTx = await balParty.dlc.finalizeDlcSign(balOffer, balAccept, balSign, balTransactions)
   const fundTxId = await rpc.broadcastAndConfirm(fundTx.serialize().toString('hex'))
 
-  const ddkTransactions = ddk.dlcTransactionsFromMessages(offer, accept)
+  const ddkTransactions = ddk.contractTransactions(offer, accept, sign)
   crossCheckTransactions(balTransactions, ddkTransactions)
-  if (fundTxId !== txidOf(ddkTransactions.fund.rawBytes)) {
+  if (fundTxId !== ddkTransactions.fund.getId()) {
     throw new Error('broadcast fund txid differs from ddk fund txid')
   }
 
@@ -234,11 +234,11 @@ export async function enterBalOfferDdkAccept(
   const sign: Uint8Array = balSign.serialize()
 
   // --- ddk finalizes and broadcasts ---
-  ddk.validateSign(offer, accept, sign)
+  ddk.verifyContract(offer, accept, sign)
   const fundingTx = await ddk.finalizeSign(offer, accept, sign, ddkParty.signers)
-  const fundTxId = await rpc.broadcastAndConfirm(hex(fundingTx))
+  const fundTxId = await rpc.broadcastAndConfirm(fundingTx.toHex())
 
-  const ddkTransactions = ddk.dlcTransactionsFromMessages(offer, accept)
+  const ddkTransactions = ddk.contractTransactions(offer, accept, sign)
   crossCheckTransactions(balTransactions, ddkTransactions)
 
   return {
@@ -281,10 +281,10 @@ export async function ddkSettleCet(
   contract: CrossContract,
   attestationBody: Buffer,
 ): Promise<string> {
-  const cet = ddk.contractCetTransaction(contract.offer, contract.accept, contract.sign, [
+  const cet = ddk.settleCet(contract.offer, contract.accept, contract.sign, [
     { oracleIndex: 0, attestation: attestationBody },
   ])
-  return rpc.broadcastAndConfirm(hex(cet))
+  return rpc.broadcastAndConfirm(cet.toHex())
 }
 
 /** BAL broadcasts the refund transaction. */
@@ -300,8 +300,8 @@ export async function balRefund(rpc: BitcoindRpc, balParty: BalParty, contract: 
 
 /** The ddk party builds and broadcasts the refund transaction. */
 export async function ddkRefund(rpc: BitcoindRpc, contract: CrossContract): Promise<string> {
-  const refund = ddk.contractRefundTransaction(contract.offer, contract.accept, contract.sign)
-  return rpc.broadcastAndConfirm(hex(refund))
+  const refund = ddk.settleRefund(contract.offer, contract.accept, contract.sign)
+  return rpc.broadcastAndConfirm(refund.toHex())
 }
 
 export { createBalParty }

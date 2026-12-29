@@ -26,47 +26,56 @@ const toSnake = (name) => name.replace(/[A-Z]/g, (c) => '_' + c.toLowerCase());
 const FUNCTIONS = [
   'chainHashFromNetwork',
   'fundingInput',
-  'dlcInputMaxWitnessLen',
+  'createDlcSpliceInput',
   'createOffer',
+  'acceptOffer',
+  'signAccept',
+  'finalizeSign',
+  'acceptRequest',
+  'completeAccept',
+  'signRequest',
+  'completeSign',
+  'finalizeRequest',
+  'completeFinalize',
+  'signContract',
+  'cetAdaptorPoints',
+  'signCetAdaptors',
+  'verifyCetAdaptors',
+  'decryptAdaptorSignature',
+  'buildDlcTransactions',
   'validateOffer',
   'validateAccept',
-  'validateSign',
+  'verifyContract',
+  'settleCet',
+  'settleRefund',
+  'contractTransactions',
   'computeContractId',
   'offerTemporaryContractId',
   'contractInfoPayouts',
-  'acceptOffer',
-  'createFundingPsbt',
-  'dlcTransactionsFromMessages',
-  'signAccept',
-  'finalizeSign',
-  'contractCetTransaction',
-  'contractRefundTransaction',
-  'createDlcSpliceInput',
   'splicedContractIds',
-  'prepareAcceptOffer',
-  'completeAcceptOffer',
-  'prepareSignAccept',
-  'completeSignAccept',
-  'finalizeSignWithSignatures',
-  'prepareFinalizeSign',
 ];
 
 const RECORD_TYPES = [
   'CreateOfferParams',
   'ContractPartyParams',
   'AcceptOfferParams',
+  'FundingInputParams',
   'AcceptResult',
   'SignResult',
+  'VerifiedContract',
+  'DlcTransactions',
   'ContractKeyRequest',
-  'DlcInputSigningRequest',
-  'SigningContext',
-  'PreparedContract',
-  'SigningResponse',
-  'SigningRequest',
-  'SpliceSigningRequest',
-  'CetSigningRequest',
+  'AcceptRequest',
+  'SignRequest',
+  'ContractSigningRequest',
+  'FundingSigningRequest',
+  'WalletInput',
+  'SpliceInput',
+  'AdaptorPoint',
   'ContractSignatures',
-  'DlcInputSignature',
+  'CetAdaptors',
+  'BuildDlcTransactionsParams',
+  'PartyParams',
   'OracleAttestationRef',
   'PayoutRow',
   'ContractPayouts',
@@ -121,6 +130,14 @@ describe('generated ddk-rn bindings — stateless contract surface', () => {
       'ddk_ffi_fn_method_descriptorwallet_sign_funding_psbt'
     );
     expect(ffiLayer).toContain('ddk_ffi_fn_constructor_descriptorwallet_new');
+  });
+
+  // The one mapping that is configuration rather than code: without
+  // [bindings.typescript.customTypes] in ffi/uniffi.toml these are strings.
+  test('PSBTs and transactions are bitcoinjs-lib objects', () => {
+    expect(ddkFfi).toContain("from 'bitcoinjs-lib'");
+    expect(ddkFfi).toContain('export type Psbt = BitcoinPsbt');
+    expect(ddkFfi).toContain('export type Transaction = BitcoinTransaction');
   });
 
   test('exposes the Party enum with both variants', () => {
