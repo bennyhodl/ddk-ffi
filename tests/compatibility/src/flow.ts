@@ -1,6 +1,6 @@
 import * as bitcoin from 'bitcoinjs-lib'
 
-import { ddk, DdkParty, type DdkFundedInput } from './ddk.js'
+import { ddk, DdkParty, ddkTransaction, type DdkFundedInput } from './ddk.js'
 import type { EnumScenario } from './scenario.js'
 import { bytes } from './util.js'
 
@@ -21,7 +21,11 @@ export function syntheticFundedInput(
   tx.addOutput(party.scriptPubkey(index), valueSats)
   const prevTxHex = tx.toHex()
   return {
-    fundingInput: ddk.fundingInput(Buffer.from(prevTxHex, 'hex'), 0, inputSerialId, 0xffffffff, 108, Buffer.alloc(0)),
+    fundingInput: ddk.fundingInput({
+      previousTransaction: ddkTransaction(prevTxHex),
+      vout: 0,
+      inputSerialId,
+    }),
     inputSerialId,
     prevTxHex,
     vout: 0,
@@ -65,15 +69,12 @@ export function makeDdkOffer(cfg: DdkOfferInputs): Uint8Array {
   })
 }
 
-/** Txid (display order) of a raw transaction. */
-export function txidOf(raw: Uint8Array): string {
-  return bitcoin.Transaction.fromBuffer(bytes(raw)).getId()
-}
-
 /** Index of the DLC funding output (the P2WSH of the funding witness script) in a fund tx. */
-export function fundVout(fundRaw: Uint8Array, fundingWitnessScript: Uint8Array): number {
-  const p2wsh = bitcoin.payments.p2wsh({ redeem: { output: bytes(fundingWitnessScript) } }).output!
-  const tx = bitcoin.Transaction.fromBuffer(bytes(fundRaw))
+export function fundVout(fund: ddk.Transaction, fundingWitnessScript: Uint8Array): number {
+  const p2wsh = bitcoin.payments.p2wsh({
+    redeem: { output: bytes(fundingWitnessScript) },
+  }).output!
+  const tx = bitcoin.Transaction.fromHex(fund.toHex())
   const vout = tx.outs.findIndex((o) => o.script.equals(p2wsh))
   if (vout < 0) throw new Error('fund output not found')
   return vout

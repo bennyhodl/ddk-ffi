@@ -40,28 +40,32 @@ Prereleases publish to the `next` dist-tag: `npm install @bennyblader/ddk@next`.
 The package is **ESM-only**: the generated library resolver uses
 `import.meta.url`, so it cannot be `require`d.
 
-### Bytes
+### Types
 
-Every `Vec<u8>` crosses the boundary as a `Uint8Array`. Node's `Buffer` is a
+PSBTs and transactions are bitcoinjs-lib objects. `bitcoinjs-lib` is a peer
+dependency (6.1.7 or later, or 7), so they are instances of the class your app
+imports. Amounts are `bigint` satoshis.
+
+Messages, scripts, keys and signatures are `Uint8Array`. Node's `Buffer` is a
 `Uint8Array` subclass, so **arguments take a Buffer unchanged**; only return
 values differ, and wrapping one is zero-copy:
 
 ```typescript
-const bytes = createFundTxLockingScript(localPubkey, remotePubkey) // Uint8Array
+const bytes = computeContractId(offer, accept) // Uint8Array
 Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')
 ```
 
 ## Quick Start
 
 ```typescript
-import { init, version, createFundTxLockingScript } from '@bennyblader/ddk'
+import { init, version } from '@bennyblader/ddk'
 
 await init() // once: loads the wasm in a browser; a no-op on Node
 console.log(`DDK Version: ${version()}`)
 ```
 
-Every call is synchronous. `init()` is the one asynchronous step, and code that
-only ever runs on Node can skip it.
+`signAccept` and `finalizeSign` are async, because they wait for a wallet. Every
+other call is synchronous. Code that only ever runs on Node can skip `init()`.
 
 ### The contract API
 
@@ -77,7 +81,7 @@ import {
   acceptOffer,
   signAccept,
   finalizeSign,
-  contractCetTransaction,
+  settleCet,
 } from '@bennyblader/ddk'
 
 const keys = ContractKeyProvider.fromMnemonic(MNEMONIC, undefined, 'regtest')
@@ -99,8 +103,7 @@ const offer = createOffer({
   refundLocktime: 1_700_000_000,
   contractFlags: 0,
 })
-// …acceptOffer → sign the funding PSBT → signAccept → finalizeSign →
-//   contractCetTransaction / contractRefundTransaction
+// …acceptOffer → signAccept → finalizeSign → settleCet / settleRefund
 ```
 
 `../../examples/node/src/contract.ts` runs the complete flow — offer to settlement, offline
@@ -114,11 +117,9 @@ For complete API documentation, see the [main README](../../README.md#-the-contr
 
 ### Errors
 
-A thrown error is a typed variant class carrying the Rust variant name in
-`error.tag` (`'InvalidOffer'`, `'NoMatchingOutcome'`, `'InvalidPublicKey'`,
-`'KeyError'`, …), with the `Display` string in `error.inner.message`. Switch on
-`ContractError_Tags` / `DlcError_Tags`, or narrow with
-`ContractError.NoMatchingOutcome.instanceOf(e)`.
+Every function throws `ContractError`: the variant is in `error.tag`, its detail in
+`error.inner`, and the readable message is `String(error)`. Switch on
+`ContractError_Tags`, or narrow with `ContractError.NoMatchingOutcome.instanceOf(e)`.
 
 ## Development
 

@@ -17,7 +17,7 @@ The project consists of three components, but only ONE of them has Rust in it:
 
 The architecture follows this flow:
 
-1. Rust code defines records, functions, methods, and errors in `ffi/src/lib.rs`,
+1. Rust code defines records, functions, methods, and errors in `ffi/src/`,
    annotated with UniFFI proc-macros (`#[derive(uniffi::Record)]`,
    `#[derive(uniffi::Error)]`/`Enum`, `#[uniffi::export]`). The crate calls
    `uniffi::setup_scaffolding!()` — there is no `.udl` file (it was fully migrated
@@ -78,7 +78,7 @@ This project uses `just` as the primary build orchestrator. All build commands s
 
 ## Development Workflow
 
-1. **Modify Rust Code**: Edit `ffi/src/lib.rs`. Annotate new types with
+1. **Modify Rust Code**: Edit the module that owns it in `ffi/src/` (`lib.rs` lists them). Annotate new types with
    `#[derive(uniffi::Record)]` / `#[derive(uniffi::Enum)]` / `#[derive(uniffi::Error)]`,
    and exported functions/methods with `#[uniffi::export]`. No `.udl` to update.
 2. **Generate Bindings**: Run `just build node`, `just build browser`, and `just generate-react-native` to regenerate all bindings
@@ -92,7 +92,9 @@ This project uses `just` as the primary build orchestrator. All build commands s
 
 ### Rust FFI Layer
 
-- `ffi/src/lib.rs`: Core Rust implementation + UniFFI proc-macro annotations (single source of truth; no `.udl`)
+- `ffi/src/`: Core Rust implementation + UniFFI proc-macro annotations (single source of truth; no `.udl`).
+  `contract` (in-process lifecycle, checks), `external` (the same steps for keys elsewhere), `settlement`,
+  `primitives` (adaptor points/signatures, transactions), `signer`, `keys`, `error`, and `wire`
 - `ffi/Cargo.toml`: Rust project configuration
 
 ### Node Layer
@@ -129,6 +131,26 @@ Node `Buffer` is a `Uint8Array`, so consumers pass byte arguments unchanged —
 and it is why **ddk-rn's public byte type is `Uint8Array`, not `ArrayBuffer`**.
 Changing anything in that file is a cross-package, consumer-breaking decision;
 regenerate both and check `lygos-app` before touching it.
+
+### Types at the boundary (`ffi/src/wire.rs`)
+
+Exported functions take and return the types in `wire.rs`, never raw `Vec<u8>`
+for something that has a type. `Psbt` and `Transaction` cross as base64 and hex
+strings, and `[bindings.typescript.customTypes]` in `ffi/uniffi.toml` turns them
+into bitcoinjs-lib objects on every binding. `bitcoinjs-lib` is a peer dependency
+of both packages; the mapping uses only methods that versions 6 and 7 share.
+
+**Decode in the function, not in the conversion.** A `custom_type!` whose
+`try_lift` can fail looks right and passes every native test, but uniffi's
+`wasm-unstable-single-threaded` build (which ubrn requires) reports a failed
+lift as a panic instead of the function's error type, so a malformed message
+would lose its `ContractError` on wasm only. The `encoded!` types hold the
+encoding and `decode()` it inside the function. The conformance specs pin this
+on both targets.
+
+Class identity needs one copy of bitcoinjs-lib. It has an optional peer on
+`typescript`, so two workspace packages on different TypeScript versions get two
+copies and `instanceof` fails: keep the `typescript` ranges aligned.
 
 ## Known Issues
 
@@ -230,13 +252,13 @@ Rules to preserve:
   $NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-readelf -l \
     packages/react-native/android/src/main/jniLibs/arm64-v8a/libddk_ffi.so | grep LOAD
   ```
-- **NDK 27.1.12297006 is pinned**, as `NDK_VERSION` in both `ci.yml` and
+- **NDK 28.2.13676358 is pinned**, as `NDK_VERSION` in both `ci.yml` and
   `.github/workflows/publish.yml`, and locally.
   It was `ANDROID_NDK_LATEST_HOME`, which tracks whatever the runner image ships
   (r29 as of this writing) and moves without warning — a release could be built by
   a toolchain nobody tested against. r27 is the first NDK to default to 16KB
   alignment; r28/r29 raised minimum API levels. Install the same one locally with
-  `sdkmanager --sdk_root="$HOME/Library/Android/sdk" --install "ndk;27.1.12297006"`
+  `sdkmanager --sdk_root="$HOME/Library/Android/sdk" --install "ndk;28.2.13676358"`
   so `just native build-android` reproduces CI.
 
   **Both workflows must `sdkmanager --install` it, never merely assert it is
@@ -285,7 +307,7 @@ Rules to preserve:
   invokes its binary.
 
 Publishing needs two hosts, so `.github/workflows/publish.yml` splits the work:
-`build-ddk-rn-ios` on `macos-latest` (only macOS has `xcodebuild -create-xcframework`),
+`build-ddk-rn-ios` on `macos-26` (only macOS has `xcodebuild -create-xcframework`),
 `build-ddk-rn-android` on `ubuntu-latest` (needs the NDK), then `publish-ddk-rn`
 assembles both artifacts and verifies the binaries are in the tarball before
 publishing.
@@ -422,7 +444,7 @@ that bite:
   `tests/compatibility/vectors/compat-vectors.json` AND the generated
   `examples/react-native/src/compatVectors.ts` + `compatReplay.ts` (a verbatim copy
   of `tests/compatibility/src/replay.ts`, which is dependency-free and parameterized by the
-  ddk module exactly so device and Node run identical code). If
+  ddk module and bitcoinjs-lib's `Transaction` exactly so device and Node run identical code). If
   `tests/compatibility/__test__/vectors.spec.ts` fails after a Rust change, regenerate and
   commit all three. Both files are in ddk-rn's `eslintIgnore` — generated, do
   not hand-edit or "fix" lint there.
@@ -573,17 +595,24 @@ together — bump them as a set, not individually:
 
 | | value | where |
 |---|---|---|
-| react-native | `0.80.0` | `packages/react-native/package.json` (devDep) + `examples/react-native/package.json` |
-| react | `19.1.0` | both |
-| @react-native-community/cli | `19.0.0` | `packages/react-native/package.json` (+ `-platform-android`/`-ios`) |
-| Node | `20` | `ci.yml` `NODE_VERSION` |
-| compileSdk / targetSdk | `35` | `examples/react-native/android/build.gradle` |
+| react-native | `0.89.1` | `packages/react-native/package.json` (devDep) + `examples/react-native/package.json` |
+| react | `19.3.0` | both |
+| @react-native-community/cli | `21.1.2` | `packages/react-native/package.json` (+ `-platform-android`/`-ios`) |
+| Node | `22` | `ci.yml` `NODE_VERSION`, `publish.yml` |
+| compileSdk / targetSdk | `37` | `examples/react-native/android/build.gradle` |
 | minSdk | `24` | same |
-| buildTools | `35.0.0` | same |
-| Kotlin | `2.1.20` | same |
-| NDK | `27.1.12297006` | same, plus `ci.yml` and `publish.yml` |
-| Gradle wrapper | `8.14.1` | `examples/react-native/android/gradle/wrapper/` |
+| buildTools | `37.0.0` | same |
+| Kotlin | `2.3.21` | same |
+| NDK | `28.2.13676358` | same, plus `ci.yml`, `publish.yml` and `scripts/turbo.mjs` |
+| Gradle wrapper | `9.4.1` | `examples/react-native/android/gradle/wrapper/` |
+| macOS runner | `macos-26` (RN needs Xcode 16.1+) | `ci.yml`, `publish.yml` |
 | iOS deployment target | `15.1` | `examples/react-native/ios/*.xcodeproj` (pods get it from RN) |
+
+**The minimum supported React Native is 0.88**, declared as ddk-rn's
+`react-native` peer range. Two things set it: 0.88 is the first release whose
+Hermes has `TextDecoder`, which bitcoinjs-lib 7 constructs when it loads (checked
+in the Hermes binaries of 0.80 to 0.89), and the first with scene lifecycle
+support, without which an app built with the iOS 27 SDK does not launch.
 
 Why this matters beyond version hygiene: **RN 0.76+ merged the native libraries
 into a single `libreactnative.so`**, and `packages/react-native/android/CMakeLists.txt` branches
@@ -598,26 +627,15 @@ unzip -p app-release.apk lib/x86_64/libbennyblader-ddk-rn.so > /tmp/l.so
 $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -d /tmp/l.so | grep NEEDED
 ```
 
-Gotchas hit doing the 0.75 → 0.80 bump, all likely to recur:
-- RN 0.80 needs **Gradle ≥ 8.11.1**; the wrapper was on 8.8 and AGP refused to load.
-- `@react-native-community/cli` must move with RN. The stale `15.0.0-alpha.2` pin
-  failed bundling with `Invalid platform "android" selected. Available platforms
-  are: "native"` — an unhelpful message for a version mismatch.
-- `@react-native/eslint-config` 0.80 dropped `eslint-plugin-prettier` (it now ships
-  only `eslint-config-prettier`), so `plugins: ["prettier"]` has to be declared in
-  ddk-rn's `eslintConfig` or every file errors with "Definition for rule
-  'prettier/prettier' was not found".
-- RN 0.80's `pod install` writes `RCTNewArchEnabled` into `Info.plist`; new arch is
-  no longer driven only by the `RCT_NEW_ARCH_ENABLED` env var.
-- **`SoLoader.init(this, false)` must become
-  `SoLoader.init(this, OpenSourceMergedSoMapping)`** in the example's
-  `MainApplication.kt`. The merged `.so` is only half the 0.76 change: the old
-  two-arg call leaves SoLoader without the name mapping, so RN's own
-  `System.loadLibrary("react_featureflagsjni")` looks for a library that no
-  longer ships and the app dies on launch with `UnsatisfiedLinkError` before any
-  JS runs. **The readelf `NEEDED` check above does not catch this** — the native
-  linkage is correct either way; the failure is on the Java side. Only launching
-  the app finds it, which is what `just native e2e-android` is for.
+`android/app/build.gradle` sets `hermesCommand` because hermesc now lives in the
+`hermes-compiler` package, a dependency of react-native that pnpm does not put in
+the app's `node_modules`, the only place the Gradle plugin looks.
+
+To bump, apply the template diff for the two versions from
+[rn-diff-purge](https://react-native-community.github.io/upgrade-helper/) to
+`examples/react-native`, then launch the app on both platforms: a JavaScript
+global missing from Hermes, or a native library SoLoader cannot map, passes every
+build and only fails at launch.
 
 **`pod install` can die with `ArgumentError - pathname contains null byte`**
 (CocoaPods/CocoaPods#12798), intermittently, on the macOS runners and on any

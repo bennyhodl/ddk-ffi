@@ -21,11 +21,12 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@bennyblader/ddk": "workspace:*"
+    "@bennyblader/ddk": "workspace:*",
+    "bitcoinjs-lib": "^7.0.2"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
     "tsx": "^4.20.4",
-    "typescript": "^5.0.0"
+    "typescript": "^5.9.3"
   }
 }

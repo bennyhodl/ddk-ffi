@@ -1,17 +1,22 @@
 //! What a party signs with: its contract keys and its wallet.
 //!
-//! [`Signers`] is built once per wallet and handed to every synchronous
-//! lifecycle call. [`ContractSignerProvider`] answers for the contract key the
-//! messages name; [`FundingWallet`] signs the wallet inputs in the funding
-//! PSBT. Both are synchronous: a signer that answers later, in another
-//! process, goes through the prepare/complete API instead.
+//! [`Signers`] is built once per wallet and handed to every lifecycle call.
+//! [`ContractSignerProvider`] answers for the contract key the messages name;
+//! [`FundingWallet`] signs the wallet inputs in the funding PSBT. A signer that
+//! answers later, or in another process, goes through [`crate::external`]
+//! instead.
 
-use crate::contract::{decode_psbt, to_array_32, ContractError};
+use crate::error::ContractError;
+use crate::external::{
+    contract_key, splice_key, AdaptorPoint, ContractSignatures, ContractSigningRequest,
+};
+use crate::wire::{self, to_array_32};
 use bitcoin::bip32::ChildNumber;
-use bitcoin::psbt::Psbt;
 use bitcoin::script::PushBytesBuf;
 use bitcoin::sighash::SighashCache;
-use bitcoin::{PrivateKey, ScriptBuf, Witness};
+use bitcoin::{PrivateKey, Psbt, ScriptBuf, Witness};
+use ddk::contract::external as ddk_external;
+use ddk_messages::OfferDlc;
 use miniscript::descriptor::{
     Descriptor, DescriptorPublicKey, DescriptorSecretKey, KeyMap, ShInner, Wildcard,
 };
@@ -56,6 +61,142 @@ impl Signers {
     }
 }
 
+impl Signers {
+    /// Signs the refund and the CETs with this party's contract key.
+    pub(crate) fn sign_contract(
+        &self,
+        offer: &OfferDlc,
+        request: &ddk_external::ContractSigningRequest,
+    ) -> Result<ddk_external::ContractSignatures, ContractError> {
+        let signer = self
+            .contract_keys
+            .get_signer(contract_key(offer, request))?;
+        sign_contract_with(
+            &request.refund,
+            &request.cets,
+            &request.adaptor_points,
+            signer.as_ref(),
+        )?
+        .try_into()
+    }
+
+    /// The funding PSBT with this party's half of each splice input signed by
+    /// its contract keys, and its wallet inputs by its wallet.
+    pub(crate) async fn sign_funding(
+        &self,
+        offer: &OfferDlc,
+        request: &ddk_external::FundingSigningRequest,
+    ) -> Result<Psbt, ContractError> {
+        let halves = request
+            .splice_inputs
+            .iter()
+            .map(|input| {
+                let signature = self
+                    .contract_keys
+                    .get_signer(splice_key(offer, input)?)?
+                    .sign_ecdsa(psbt_sighash(&request.psbt, input.input_index)?)?
+                    .decode()?;
+                Ok((input.input_index, input.funding_pubkey, signature))
+            })
+            .collect::<Result<Vec<_>, ContractError>>()?;
+
+        let mut psbt = if request.wallet_inputs.is_empty() {
+            request.psbt.clone()
+        } else {
+            let wallet = self.wallet.as_ref().ok_or_else(|| ContractError::Wallet {
+                message: "this party has wallet funding inputs but no wallet to sign them"
+                    .to_string(),
+            })?;
+            wallet
+                .sign_funding_psbt(request.psbt.clone().into())
+                .await?
+                .decode()?
+        };
+
+        // After the wallet, so nothing depends on it keeping signatures it
+        // does not recognise.
+        for (index, funding_pubkey, signature) in halves {
+            psbt.inputs
+                .get_mut(index)
+                .ok_or_else(|| ContractError::PsbtMismatch {
+                    message: format!("the wallet returned a PSBT without input {index}"),
+                })?
+                .partial_sigs
+                .insert(
+                    bitcoin::PublicKey::new(funding_pubkey),
+                    bitcoin::ecdsa::Signature::sighash_all(signature),
+                );
+        }
+        Ok(psbt)
+    }
+}
+
+/// Signs everything in a contract request with a secret key: the refund, and
+/// one adaptor signature per adaptor point.
+#[uniffi::export]
+pub fn sign_contract(
+    request: ContractSigningRequest,
+    secret_key: wire::SecretKey,
+) -> Result<ContractSignatures, ContractError> {
+    let cets = request
+        .cets
+        .iter()
+        .map(wire::Psbt::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    let points = request
+        .adaptor_points
+        .iter()
+        .map(AdaptorPoint::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    sign_contract_with(
+        &request.refund.decode()?,
+        &cets,
+        &points,
+        PrivateKeySigner::from_secret_key(secret_key)?.as_ref(),
+    )
+}
+
+fn sign_contract_with(
+    refund: &Psbt,
+    cets: &[Psbt],
+    adaptor_points: &[(usize, PublicKey)],
+    signer: &dyn ContractSigner,
+) -> Result<ContractSignatures, ContractError> {
+    let cet_sighashes = cets
+        .iter()
+        .map(|cet| psbt_sighash(cet, 0))
+        .collect::<Result<Vec<_>, _>>()?;
+    let cet_adaptor_signatures = adaptor_points
+        .iter()
+        .map(|(cet_index, point)| {
+            let sighash =
+                cet_sighashes
+                    .get(*cet_index)
+                    .ok_or_else(|| ContractError::InvalidArgument {
+                        message: format!("no CET has index {cet_index}"),
+                    })?;
+            signer.sign_adaptor(sighash.clone(), (*point).into())
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(ContractSignatures {
+        refund_signature: signer.sign_ecdsa(psbt_sighash(refund, 0)?)?,
+        cet_adaptor_signatures,
+    })
+}
+
+/// The 32-byte SIGHASH_ALL digest of a P2WSH input, from its own PSBT fields.
+fn psbt_sighash(psbt: &Psbt, input_index: usize) -> Result<Vec<u8>, ContractError> {
+    let input = psbt.inputs.get(input_index);
+    let (script, utxo) = input
+        .and_then(|input| Some((input.witness_script.as_ref()?, input.witness_utxo.as_ref()?)))
+        .ok_or_else(|| ContractError::PsbtMismatch {
+            message: format!("input {input_index} needs a witness_script and a witness_utxo"),
+        })?;
+    let message =
+        ddk_dlc::util::get_sig_hash_msg(&psbt.unsigned_tx, input_index, script, utxo.value)?;
+    Ok(message.as_ref().to_vec())
+}
+
 /// A wallet that signs its own inputs in a funding PSBT. Implement it over the
 /// wallet that holds the coins — a bdk wallet's `sign`, a node's
 /// `walletprocesspsbt` — or use [`DescriptorWallet`]. The method is async
@@ -64,23 +205,25 @@ impl Signers {
 /// Declared twice because the foreign implementation is `Send + Sync` on
 /// native targets and single-threaded on wasm, where a JS future is neither.
 #[cfg(not(target_arch = "wasm32"))]
+// async_trait marks the method, whose future is already `#[must_use]`.
+#[allow(clippy::double_must_use)]
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
 pub trait FundingWallet: Send + Sync {
-    /// Sign and finalize the inputs this wallet owns in a BIP-174 funding PSBT
-    /// and return it. Inputs it does not own, including the 2-of-2 splice
-    /// inputs, must be left as they are.
-    async fn sign_funding_psbt(&self, psbt: Vec<u8>) -> Result<Vec<u8>, ContractError>;
+    /// Sign the inputs this wallet owns in a funding PSBT and return it.
+    /// Finalizing them is optional. Inputs it does not own, including the
+    /// 2-of-2 splice inputs, must be left as they are.
+    async fn sign_funding_psbt(&self, psbt: wire::Psbt) -> Result<wire::Psbt, ContractError>;
 }
 
 #[cfg(target_arch = "wasm32")]
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait(?Send)]
 pub trait FundingWallet {
-    /// Sign and finalize the inputs this wallet owns in a BIP-174 funding PSBT
-    /// and return it. Inputs it does not own, including the 2-of-2 splice
-    /// inputs, must be left as they are.
-    async fn sign_funding_psbt(&self, psbt: Vec<u8>) -> Result<Vec<u8>, ContractError>;
+    /// Sign the inputs this wallet owns in a funding PSBT and return it.
+    /// Finalizing them is optional. Inputs it does not own, including the
+    /// 2-of-2 splice inputs, must be left as they are.
+    async fn sign_funding_psbt(&self, psbt: wire::Psbt) -> Result<wire::Psbt, ContractError>;
 }
 
 /// Identifies the key a message needs. Every field is read from the messages,
@@ -89,7 +232,7 @@ pub trait FundingWallet {
 pub struct ContractKeyRequest {
     /// The 33-byte funding public key that must sign, as published in the
     /// offer or accept.
-    pub funding_pubkey: Vec<u8>,
+    pub funding_pubkey: wire::PublicKey,
     /// The contract's 32-byte temporary id: the offer's, from which both
     /// parties derive their keys. For a splice input, the previous contract's,
     /// recovered from the input.
@@ -108,25 +251,17 @@ pub trait ContractSignerProvider: Send + Sync {
 }
 
 /// Signs 32-byte transaction sighashes. Calls are synchronous; signers needing
-/// approval should use the prepare/complete API instead.
+/// approval should use the request/complete API instead.
 #[uniffi::export(with_foreign)]
 pub trait ContractSigner: Send + Sync {
     /// Return a 64-byte compact ECDSA signature, without a sighash suffix.
-    fn sign_ecdsa(&self, sighash: Vec<u8>) -> Result<Vec<u8>, ContractError>;
+    fn sign_ecdsa(&self, sighash: Vec<u8>) -> Result<wire::Signature, ContractError>;
     /// Return a 162-byte ECDSA adaptor signature for the 33-byte adaptor point.
     fn sign_adaptor(
         &self,
         sighash: Vec<u8>,
-        adaptor_point: Vec<u8>,
-    ) -> Result<Vec<u8>, ContractError>;
-}
-
-impl From<uniffi::UnexpectedUniFFICallbackError> for ContractError {
-    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
-        Self::Key {
-            message: format!("contract signer callback failed: {}", error.reason),
-        }
-    }
+        adaptor_point: wire::PublicKey,
+    ) -> Result<wire::AdaptorSignature, ContractError>;
 }
 
 /// A local signer for a consumer-derived key, including legacy BIP84 keys.
@@ -139,57 +274,48 @@ pub struct PrivateKeySigner {
 #[uniffi::export]
 impl PrivateKeySigner {
     #[uniffi::constructor]
-    pub fn from_secret_key(secret_key: Vec<u8>) -> Result<Arc<Self>, ContractError> {
-        let secret = SecretKey::from_slice(&secret_key).map_err(|e| ContractError::Key {
-            message: e.to_string(),
-        })?;
-        Ok(Arc::new(Self { secret }))
+    pub fn from_secret_key(secret_key: wire::SecretKey) -> Result<Arc<Self>, ContractError> {
+        Ok(Arc::new(Self {
+            secret: secret_key.decode()?,
+        }))
     }
 
-    pub fn public_key(&self) -> Vec<u8> {
-        self.secret
-            .public_key(&Secp256k1::new())
-            .serialize()
-            .to_vec()
+    pub fn public_key(&self) -> wire::PublicKey {
+        self.secret.public_key(&Secp256k1::new()).into()
     }
 
-    pub fn sign_ecdsa(&self, sighash: Vec<u8>) -> Result<Vec<u8>, ContractError> {
+    pub fn sign_ecdsa(&self, sighash: Vec<u8>) -> Result<wire::Signature, ContractError> {
         let message = Message::from_digest(to_array_32(&sighash, "sighash")?);
         Ok(Secp256k1::new()
             .sign_ecdsa_low_r(&message, &self.secret)
-            .serialize_compact()
-            .to_vec())
+            .into())
     }
 
     pub fn sign_adaptor(
         &self,
         sighash: Vec<u8>,
-        adaptor_point: Vec<u8>,
-    ) -> Result<Vec<u8>, ContractError> {
+        adaptor_point: wire::PublicKey,
+    ) -> Result<wire::AdaptorSignature, ContractError> {
         let message = Message::from_digest(to_array_32(&sighash, "sighash")?);
-        let point = PublicKey::from_slice(&adaptor_point).map_err(|e| ContractError::Key {
-            message: e.to_string(),
-        })?;
         Ok(EcdsaAdaptorSignature::encrypt_no_aux_rand(
             &Secp256k1::new(),
             &message,
             &self.secret,
-            &point,
+            &adaptor_point.decode()?,
         )
-        .as_ref()
-        .to_vec())
+        .into())
     }
 }
 
 impl ContractSigner for PrivateKeySigner {
-    fn sign_ecdsa(&self, sighash: Vec<u8>) -> Result<Vec<u8>, ContractError> {
+    fn sign_ecdsa(&self, sighash: Vec<u8>) -> Result<wire::Signature, ContractError> {
         self.sign_ecdsa(sighash)
     }
     fn sign_adaptor(
         &self,
         sighash: Vec<u8>,
-        adaptor_point: Vec<u8>,
-    ) -> Result<Vec<u8>, ContractError> {
+        adaptor_point: wire::PublicKey,
+    ) -> Result<wire::AdaptorSignature, ContractError> {
         self.sign_adaptor(sighash, adaptor_point)
     }
 }
@@ -246,14 +372,13 @@ impl DescriptorWallet {
     /// Signs and finalizes every input whose script this descriptor derives,
     /// leaving the others as they are. Async only to match [`FundingWallet`];
     /// nothing in it waits.
-    pub async fn sign_funding_psbt(&self, psbt: Vec<u8>) -> Result<Vec<u8>, ContractError> {
-        self.sign_psbt(psbt)
+    pub async fn sign_funding_psbt(&self, psbt: wire::Psbt) -> Result<wire::Psbt, ContractError> {
+        Ok(self.sign_psbt(psbt.decode()?)?.into())
     }
 }
 
 impl DescriptorWallet {
-    fn sign_psbt(&self, psbt: Vec<u8>) -> Result<Vec<u8>, ContractError> {
-        let mut psbt = decode_psbt(&psbt)?;
+    fn sign_psbt(&self, mut psbt: Psbt) -> Result<Psbt, ContractError> {
         let secp = Secp256k1::new();
         for input_index in 0..psbt.inputs.len() {
             let input = &psbt.inputs[input_index];
@@ -267,7 +392,7 @@ impl DescriptorWallet {
                 sign_p2wpkh_input(&mut psbt, input_index, &key, &secp)?;
             }
         }
-        Ok(psbt.serialize())
+        Ok(psbt)
     }
 }
 
@@ -403,8 +528,8 @@ fn sign_p2wpkh_input(
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 impl FundingWallet for DescriptorWallet {
-    async fn sign_funding_psbt(&self, psbt: Vec<u8>) -> Result<Vec<u8>, ContractError> {
-        self.sign_psbt(psbt)
+    async fn sign_funding_psbt(&self, psbt: wire::Psbt) -> Result<wire::Psbt, ContractError> {
+        Ok(self.sign_psbt(psbt.decode()?)?.into())
     }
 }
 
@@ -463,7 +588,7 @@ mod tests {
             let script_at = |index| parsed.at_derivation_index(index).unwrap().script_pubkey();
             let wallet = DescriptorWallet::new(descriptor, 10).unwrap();
             let psbt = unsigned_psbt(&[script_at(7), peer.clone(), script_at(10)]);
-            let signed = Psbt::deserialize(&wallet.sign_psbt(psbt.serialize()).unwrap()).unwrap();
+            let signed = wallet.sign_psbt(psbt.clone()).unwrap();
             assert!(
                 signed.inputs[0].final_script_witness.is_some(),
                 "wrapped {wrapped}: the input at index 7 is signed"

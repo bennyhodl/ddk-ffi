@@ -19,13 +19,11 @@ uniffi-bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 uniffi = { version = "=0.31.0", default-features = false }
-ddk = { version = "2.0.0-rc.8", default-features = false }
-ddk-dlc = { version = "2.0.0-rc.8", features = ["std", "use-serde"] }
-ddk-messages = { version = "2.0.0-rc.8", features = ["std", "use-serde"] }
-# Already in the tree through ddk; named for the combination order enum CETs sign in.
-ddk-trie = "2.0.0-rc.8"
+ddk = { version = "2.0.0-rc.11", default-features = false }
+ddk-dlc = { version = "2.0.0-rc.11", features = ["std", "use-serde"] }
+ddk-messages = { version = "2.0.0-rc.11", features = ["std", "use-serde"] }
 lightning = { version = "0.2", features = ["std"] }
-bitcoin = "0.32.7"
+bitcoin = { version = "0.32.7", features = ["base64"] }
 # Already in the tree through ddk's wallet; parses the built-in wallet's descriptor.
 miniscript = "12.3"
 # Async foreign traits: the wallet callback awaits a JS Promise.

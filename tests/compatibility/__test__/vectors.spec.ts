@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import * as ddkWasm from '@bennyblader/ddk/wasm'
+import { Transaction } from 'bitcoinjs-lib'
 import { describe, expect, test } from 'vitest'
 
 import { REPO_ROOT } from '../src/config.js'
@@ -21,7 +22,7 @@ describe('committed compat vectors', () => {
   )
 
   test('the current ddk core reproduces every committed artifact', async () => {
-    const produced = await runDdkReplay(ddk, vectors)
+    const produced = await runDdkReplay(ddk, Transaction, vectors)
     expect(Object.keys(produced).sort()).toEqual(Object.keys(vectors.expected).sort())
     for (const [key, value] of Object.entries(vectors.expected)) {
       expect(produced[key], key).toBe(value)
@@ -33,7 +34,7 @@ describe('committed compat vectors', () => {
   // build's getrandom backend is exercised.
   test('the wasm binding reproduces every committed artifact', async () => {
     await ddkWasm.init()
-    const produced = await runDdkReplay(ddkWasm, vectors)
+    const produced = await runDdkReplay(ddkWasm, Transaction, vectors)
     expect(produced).toEqual(vectors.expected)
   })
 

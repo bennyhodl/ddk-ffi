@@ -7,6 +7,14 @@ import { bytes } from './util.js'
 
 export { ddk }
 
+/**
+ * A transaction as ddk takes it. This suite runs BAL's bitcoinjs-lib 6 while
+ * the workspace ddk is typed against 7; the methods ddk calls on it are the
+ * same in both, so only the type differs.
+ */
+export const ddkTransaction = (hex: string): ddk.Transaction =>
+  bitcoin.Transaction.fromHex(hex) as unknown as ddk.Transaction
+
 export interface DdkFundedInput {
   /** Wire-encoded FundingInput bytes, ready for a party's fundingInputs. */
   fundingInput: Uint8Array
@@ -64,7 +72,11 @@ export class DdkParty {
     const vout = tx.outs.findIndex((o) => o.script.equals(spk))
     if (vout < 0) throw new Error(`funding output not found for ${address}`)
     return {
-      fundingInput: ddk.fundingInput(Buffer.from(hex, 'hex'), vout, inputSerialId, 0xffffffff, 108, Buffer.alloc(0)),
+      fundingInput: ddk.fundingInput({
+        previousTransaction: ddkTransaction(hex),
+        vout,
+        inputSerialId,
+      }),
       inputSerialId,
       prevTxHex: hex,
       vout,

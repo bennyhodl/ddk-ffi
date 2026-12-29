@@ -17,7 +17,7 @@ env:
   # Keep in sync with packages/react-native/package.json and ci.yml's UBRN_VERSION.
   UBRN_VERSION: '0.31.0-5'
   # Keep in sync with ci.yml's NDK_VERSION and the example app's ndkVersion.
-  NDK_VERSION: '27.1.12297006'
+  NDK_VERSION: '28.2.13676358'
 
 jobs:
   verify-version:
@@ -91,7 +91,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - host: macos-latest
+          - host: macos-26
             target: aarch64-apple-darwin
             short: darwin-arm64
             lib: libddk_ffi.dylib
@@ -107,7 +107,7 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       - uses: pnpm/action-setup@v2
         with:
           version: 10
@@ -144,7 +144,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       - uses: pnpm/action-setup@v2
         with:
           version: 10
@@ -178,7 +178,7 @@ jobs:
           targets: x86_64-unknown-linux-gnu
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       - uses: pnpm/action-setup@v2
         with:
           version: 10
@@ -204,7 +204,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
-          node-version: '18.17'
+          node-version: '22'
       - uses: pnpm/action-setup@v2
         with:
           version: 10
@@ -289,7 +289,7 @@ jobs:
   build-ddk-rn-ios:
     name: Build ddk-rn iOS XCFramework
     needs: [verify-version]
-    runs-on: macos-latest
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -297,7 +297,7 @@ jobs:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
       - uses: actions/setup-node@v4
         with:
-          node-version: '18.17'
+          node-version: '22'
       - uses: pnpm/action-setup@v2
         with:
           version: 10
@@ -341,7 +341,7 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
       - uses: actions/setup-node@v4
         with:
-          node-version: '18.17'
+          node-version: '22'
       - uses: pnpm/action-setup@v2
         with:
           version: 10
@@ -483,7 +483,7 @@ jobs:
           fetch-depth: 0 # release-notes.js diffs against the previous tag
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
       - name: Generate release notes
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

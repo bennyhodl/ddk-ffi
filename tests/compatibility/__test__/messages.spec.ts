@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest'
 import { balTypes, nodeDlc } from '../src/bal.js'
 import { BAL_MNEMONIC, DDK_MNEMONIC, MAX_TIMEOUT_INTERVAL, MIN_TIMEOUT_INTERVAL, NOW_UNIX } from '../src/config.js'
 import { ddk, DdkParty } from '../src/ddk.js'
-import { fundVout, makeDdkOffer, syntheticFundedInput, txidOf } from '../src/flow.js'
+import { fundVout, makeDdkOffer, syntheticFundedInput } from '../src/flow.js'
 import { buildNodeDlcFundingInput, buildReferenceOffer } from '../src/messages.js'
 import { lygosLoanScenario, upDownScenario } from '../src/scenario.js'
 import { buf, bytes, hex, referenceContractId, tempId, tlvBody } from '../src/util.js'
@@ -53,7 +53,15 @@ async function runOfflineFlow(scenario = upDownScenario()) {
   const signResult = await ddk.signAccept(offer, accept, offerer.signers)
   const fundingTx = await ddk.finalizeSign(offer, accept, signResult.sign, acceptor.signers)
 
-  return { scenario, offer, accept, acceptResult, sign: signResult.sign, signResult, fundingTx }
+  return {
+    scenario,
+    offer,
+    accept,
+    acceptResult,
+    sign: signResult.sign,
+    signResult,
+    fundingTx,
+  }
 }
 
 const flow = await runOfflineFlow()
@@ -94,7 +102,11 @@ describe('offer serialization parity', () => {
       payoutSerialId: 1n,
       offerCollateral: 600_000n,
       fundingInputs: [
-        buildNodeDlcFundingInput({ prevTxHex: input.prevTxHex, prevTxVout: input.vout, inputSerialId: 100n }),
+        buildNodeDlcFundingInput({
+          prevTxHex: input.prevTxHex,
+          prevTxVout: input.vout,
+          inputSerialId: 100n,
+        }),
       ],
       changeSpk: offerer.scriptPubkey(2),
       changeSerialId: 2n,
@@ -136,7 +148,11 @@ describe('offer serialization parity', () => {
       payoutSerialId: 1n,
       offerCollateral: scenario.totalCollateral,
       fundingInputs: [
-        buildNodeDlcFundingInput({ prevTxHex: input.prevTxHex, prevTxVout: input.vout, inputSerialId: 100n }),
+        buildNodeDlcFundingInput({
+          prevTxHex: input.prevTxHex,
+          prevTxVout: input.vout,
+          inputSerialId: 100n,
+        }),
       ],
       changeSerialId: 2n,
       fundOutputSerialId: 3n,
@@ -227,7 +243,7 @@ describe('accept / sign serialization parity', () => {
     const accept = nodeDlc.DlcAccept.deserialize(bytes(flow.accept)).serialize()
     const sign = nodeDlc.DlcSign.deserialize(bytes(flow.sign)).serialize()
     expect(() => ddk.validateAccept(flow.offer, accept)).not.toThrow()
-    expect(() => ddk.validateSign(flow.offer, accept, sign)).not.toThrow()
+    expect(() => ddk.verifyContract(flow.offer, accept, sign)).not.toThrow()
   })
 })
 
@@ -236,8 +252,8 @@ describe('contract id derivation', () => {
     const ddkId = hex(ddk.computeContractId(flow.offer, flow.accept))
 
     const transactions = flow.acceptResult.transactions
-    const fundTxId = txidOf(transactions.fund.rawBytes)
-    const vout = fundVout(transactions.fund.rawBytes, transactions.fundingWitnessScript)
+    const fundTxId = transactions.fund.getId()
+    const vout = fundVout(transactions.fund, transactions.fundingWitnessScript)
     const reference = referenceContractId(buf(fundTxId), vout, OFFER_TEMP_ID).toString('hex')
 
     const signContractId = nodeDlc.DlcSign.deserialize(bytes(flow.sign)).contractId.toString('hex')
@@ -277,26 +293,24 @@ describe('oracle message compatibility', () => {
   })
 
   test('ddk settles a CET from a node-dlc attestation', async () => {
-    const cet = ddk.contractCetTransaction(flow.offer, flow.accept, flow.sign, [
+    const cet = ddk.settleCet(flow.offer, flow.accept, flow.sign, [
       { oracleIndex: 0, attestation: tlvBody(attestation.serialize()) },
     ])
-    expect(cet.length).toBeGreaterThan(0)
+    expect(cet.ins[0]!.witness.length).toBe(4)
     // Witness data does not change the txid, so the signed funding tx keeps
     // the txid the unsigned template had.
-    expect(txidOf(flow.fundingTx)).toBe(txidOf(flow.acceptResult.transactions.fund.rawBytes))
+    expect(flow.fundingTx.getId()).toBe(flow.acceptResult.transactions.fund.getId())
   })
 
   test('ddk builds the refund transaction', async () => {
-    const refund = ddk.contractRefundTransaction(flow.offer, flow.accept, flow.sign)
-    expect(refund.length).toBeGreaterThan(0)
+    const refund = ddk.settleRefund(flow.offer, flow.accept, flow.sign)
+    expect(refund.ins[0]!.witness.length).toBe(4)
   })
 
   test('an attestation for an outcome the contract lacks is NoMatchingOutcome', async () => {
     const stray = scenario.oracle.attestEnum(scenario.eventId, 'sideways')
     try {
-      ddk.contractCetTransaction(flow.offer, flow.accept, flow.sign, [
-        { oracleIndex: 0, attestation: tlvBody(stray.serialize()) },
-      ])
+      ddk.settleCet(flow.offer, flow.accept, flow.sign, [{ oracleIndex: 0, attestation: tlvBody(stray.serialize()) }])
       expect.unreachable('should have thrown')
     } catch (e) {
       expect((e as { tag?: string }).tag).toBe('NoMatchingOutcome')
@@ -312,9 +326,7 @@ describe('oracle message compatibility', () => {
     const announcement = (scenario.contractInfo.oracleInfo as any).announcement
     expect(() => legacy.validate(announcement)).toThrow(/Invalid signature/)
     try {
-      ddk.contractCetTransaction(flow.offer, flow.accept, flow.sign, [
-        { oracleIndex: 0, attestation: tlvBody(legacy.serialize()) },
-      ])
+      ddk.settleCet(flow.offer, flow.accept, flow.sign, [{ oracleIndex: 0, attestation: tlvBody(legacy.serialize()) }])
       expect.unreachable('should have thrown')
     } catch (e) {
       expect((e as { tag?: string }).tag).toBe('InvalidAttestation')

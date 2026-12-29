@@ -5,14 +5,14 @@
  * live oracle and NO network:
  *
  *   createOffer → validateOffer → acceptOffer → validateAccept → signAccept →
- *   validateSign → finalizeSign → a fully-signed funding transaction, then
- *   contractCetTransaction / contractRefundTransaction → the two settlement transactions.
+ *   verifyContract → finalizeSign → a fully-signed funding transaction, then
+ *   settleCet / settleRefund → the two settlement transactions.
  *
  * Each party signs with one `Signers` object: its contract keys, and the wallet
- * that signs its funding inputs (here a DescriptorWallet over the fixture
- * descriptor; in an app, the bdk wallet).
+ * that signs its funding inputs. The wallet here is bitcoinjs-lib: ddk hands it
+ * the funding `Psbt`, and it signs its input.
  *
- * The wallet parts (a private descriptor + a funding UTXO) and the oracle
+ * The wallet parts (a private key + a funding UTXO) and the oracle
  * attestation are fixtures here, so the flow is deterministic and offline — this
  * is what the Maestro E2E asserts.
  * (An earlier version wired this to bdk-rn for a real wallet; that's preserved in
@@ -24,14 +24,16 @@ import {
   Pressable,
   SafeAreaView,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { Transaction, type Signer } from 'bitcoinjs-lib';
 import * as ddk from '@bennyblader/ddk-rn';
 import {
   ContractKeyProvider,
-  DescriptorWallet,
+  PrivateKeySigner,
   Signers,
   chainHashFromNetwork,
   fundingInput,
@@ -40,13 +42,14 @@ import {
   acceptOffer,
   validateAccept,
   signAccept,
-  validateSign,
-  computeContractId,
+  verifyContract,
   offerTemporaryContractId,
   contractInfoPayouts,
   finalizeSign,
-  contractCetTransaction,
-  contractRefundTransaction,
+  settleCet,
+  settleRefund,
+  createExtkeyFromSeed,
+  createExtkeyFromParentPath,
   version,
 } from '@bennyblader/ddk-rn';
 
@@ -54,8 +57,8 @@ import { runDdkReplay } from './compatReplay';
 import compatVectors from './compatVectors';
 
 // Fixtures (generated from the ddk-ffi Rust tests). The offerer's wpkh descriptor
-// drives both its wallet (funding-input signing) and, via fromDescriptor, its DLC
-// contract keys; the prev-tx is a 200k UTXO paying to that descriptor's index-0.
+// drives its DLC contract keys; the prev-tx is a 200k UTXO paying to that
+// descriptor's index-0, whose key the wallet below derives from the same seed.
 const OFFERER_DESCRIPTOR =
   'wpkh(tprv8ZgxMBicQKsPdeeuBw7yrpnwFVYj1ehvmPPtkwwnRdSAyCre8qxoyWWuaWLsfNUXNraEoucZQJzLzdj3KNZFJd9Tdv7rm97ikN9yYxQLfMz/84h/1h/0h/0/*)';
 const PREV_TX_HEX =
@@ -107,6 +110,14 @@ function hexToBytes(hex: string): Uint8Array {
   return bytes;
 }
 
+/** A bitcoinjs-lib signer for the fixture UTXO: 64 threes is its wallet seed. */
+function fixtureCoinSigner(): Signer {
+  const master = createExtkeyFromSeed(new Uint8Array(64).fill(3), 'regtest');
+  const extkey = createExtkeyFromParentPath(master, "m/84'/1'/0'/0/0");
+  const key = PrivateKeySigner.fromSecretKey(extkey.slice(46));
+  return { publicKey: key.publicKey(), sign: (hash) => key.signEcdsa(hash) };
+}
+
 function temporaryContractId(marker: number): Uint8Array {
   return new Uint8Array(32).fill(marker);
 }
@@ -138,7 +149,7 @@ export default function App() {
     setCompatError(null);
     setCompatResult(null);
     try {
-      const produced = await runDdkReplay(ddk, compatVectors);
+      const produced = await runDdkReplay(ddk, Transaction, compatVectors);
       const mismatches: string[] = [];
       for (const [key, expected] of Object.entries(compatVectors.expected)) {
         if (produced[key] !== expected) {
@@ -157,7 +168,7 @@ export default function App() {
         generatedWith: `ddk-ts ${compatVectors.meta.ddkTsVersion} · node-dlc ${compatVectors.meta.nodeDlcVersion}`,
       });
     } catch (e) {
-      setCompatError(e instanceof Error ? e.message : String(e));
+      setCompatError(String(e));
     } finally {
       setCompatLoading(false);
     }
@@ -180,14 +191,11 @@ export default function App() {
       const spk = hexToBytes(OFFERER_SPK_HEX);
 
       // 1) Offer — single-funded from the fixture UTXO.
-      const funding = fundingInput(
-        hexToBytes(PREV_TX_HEX),
-        0,
-        FUNDING_INPUT_SERIAL_ID,
-        0xffffffff,
-        108,
-        new Uint8Array(0)
-      );
+      const funding = fundingInput({
+        previousTransaction: Transaction.fromHex(PREV_TX_HEX),
+        vout: 0,
+        inputSerialId: FUNDING_INPUT_SERIAL_ID,
+      });
       const offer = createOffer({
         chainHash: chainHashFromNetwork('regtest'),
         temporaryContractId: offerTempId,
@@ -213,9 +221,9 @@ export default function App() {
 
       // Each party's signers, built once per wallet: contract keys plus the
       // wallet that signs its funding inputs. The acceptor funds nothing.
-      const offererSigners = new Signers(offererKeys).withWallet(
-        new DescriptorWallet(OFFERER_DESCRIPTOR)
-      );
+      const offererSigners = new Signers(offererKeys).withWallet({
+        signFundingPsbt: async (psbt) => psbt.signInput(0, fixtureCoinSigner()),
+      });
       const acceptorSigners = new Signers(acceptorKeys);
 
       // 2) Accept — the acceptor contributes nothing.
@@ -245,10 +253,9 @@ export default function App() {
       // 3) The offerer signs: its wallet signs its funding input, its contract
       //    key signs the refund and CETs, and out comes the sign message.
       const signResult = await signAccept(offer, accept, offererSigners);
-      validateSign(offer, accept, signResult.sign);
+      const { contractId } = verifyContract(offer, accept, signResult.sign);
 
       // 4) Inspect: contract id + payout table.
-      const contractId = toHex(computeContractId(offer, accept));
       const payouts = contractInfoPayouts(hexToBytes(CONTRACT_INFO_HEX));
       const payoutRows = payouts.rows.map((row) => ({
         label: row.outcome ?? `${row.rangeStart}–${row.rangeEnd}`,
@@ -269,26 +276,26 @@ export default function App() {
       // oracle's attestation selects; the acceptor signs the refund. Each side
       // settles on its own: the counterparty's half of the 2-of-2 comes from
       // the messages it already sent.
-      const cet = contractCetTransaction(offer, accept, signResult.sign, [
+      const cet = settleCet(offer, accept, signResult.sign, [
         { oracleIndex: 0, attestation: hexToBytes(ATTESTATION_UP_HEX) },
       ]);
-      const refund = contractRefundTransaction(offer, accept, signResult.sign);
+      const refund = settleRefund(offer, accept, signResult.sign);
 
       setResult({
         ddkVersion: version(),
         offerBytes: offer.byteLength,
         acceptBytes: accept.byteLength,
         signBytes: signResult.sign.byteLength,
-        contractId,
+        contractId: toHex(contractId),
         payoutRows,
-        fundingTxBytes: fundingTx.byteLength,
-        fundingTxPreview: `${toHex(fundingTx).slice(0, 64)}…`,
-        cetBytes: cet.byteLength,
-        cetPreview: `${toHex(cet).slice(0, 64)}…`,
-        refundBytes: refund.byteLength,
+        fundingTxBytes: fundingTx.byteLength(),
+        fundingTxPreview: `${fundingTx.toHex().slice(0, 64)}…`,
+        cetBytes: cet.byteLength(),
+        cetPreview: `${cet.toHex().slice(0, 64)}…`,
+        refundBytes: refund.byteLength(),
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(String(e));
     } finally {
       setLoading(false);
     }
@@ -337,7 +344,7 @@ export default function App() {
               <Field label="Contract id" value={result.contractId} mono />
               <Text style={styles.note}>
                 Each message was validated independently (validateOffer /
-                validateAccept / validateSign).
+                validateAccept / verifyContract).
               </Text>
             </View>
 
@@ -488,7 +495,12 @@ function Field({
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#0b0f1a' },
+  // Android draws edge to edge, and SafeAreaView only insets on iOS.
+  safe: {
+    flex: 1,
+    backgroundColor: '#0b0f1a',
+    paddingTop: StatusBar.currentHeight,
+  },
   container: { padding: 20, gap: 16 },
   title: { fontSize: 32, fontWeight: '800', color: '#f2a900' },
   subtitle: { fontSize: 15, color: '#9aa4b2', marginBottom: 4 },

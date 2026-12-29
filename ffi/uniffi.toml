@@ -28,3 +28,20 @@
 [bindings.typescript]
 logLevel = "none"
 strictByteArrays = true
+
+# PSBTs and transactions cross as bitcoinjs-lib objects, on every binding. The
+# Rust side of each mapping is in src/types.rs. These four methods have the same
+# signature in bitcoinjs-lib 6 and 7 and need no Buffer, so one config serves
+# both; `bitcoinjs-lib` is a peer dependency of both packages, so the class is
+# the consumer's own.
+[bindings.typescript.customTypes.Psbt]
+imports = [["Psbt as BitcoinPsbt", "bitcoinjs-lib"]]
+typeName = "BitcoinPsbt"
+lift = "BitcoinPsbt.fromBase64({})"
+lower = "{}.toBase64()"
+
+[bindings.typescript.customTypes.Transaction]
+imports = [["Transaction as BitcoinTransaction", "bitcoinjs-lib"]]
+typeName = "BitcoinTransaction"
+lift = "BitcoinTransaction.fromHex({})"
+lower = "{}.toHex()"

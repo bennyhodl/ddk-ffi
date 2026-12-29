@@ -3,8 +3,8 @@
 /**
  * The deterministic ddk replay behind the compat vectors.
  *
- * Dependency-free on purpose: it takes the ddk module as a parameter, so the
- * exact same sequence runs against @bennyblader/ddk-ts (vector generation and
+ * Dependency-free on purpose: it takes the ddk module and bitcoinjs-lib's
+ * Transaction class as parameters, so the exact same sequence runs against @bennyblader/ddk-ts (vector generation and
  * the vectors.spec guard in this package) and against @bennyblader/ddk-rn on
  * a device (examples/react-native/src/CompatFlow.ts mirrors runDdkReplay — keep the
  * two in sync).
@@ -95,19 +95,16 @@ export const fromHexString = (hex: string): Uint8Array => {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-function offererFundingInput(ddk: any, vectors: CompatVectors): Uint8Array {
-  return ddk.fundingInput(
-    fromHexString(vectors.offerer.fundingPrevTxHex),
-    vectors.offerer.fundingVout,
-    BigInt(vectors.offerer.fundingSerialId),
-    0xffffffff,
-    108,
-    new Uint8Array(0),
-  )
+function fundingInput(ddk: any, Transaction: any, party: CompatPartyVectors): Uint8Array {
+  return ddk.fundingInput({
+    previousTransaction: Transaction.fromHex(party.fundingPrevTxHex),
+    vout: party.fundingVout,
+    inputSerialId: BigInt(party.fundingSerialId),
+  })
 }
 
 /** Builds contract 1's offer — fully deterministic. */
-export function buildOffer(ddk: any, vectors: CompatVectors): Uint8Array {
+export function buildOffer(ddk: any, Transaction: any, vectors: CompatVectors): Uint8Array {
   const { offerer, contract } = vectors
   const offererKeys = ddk.ContractKeyProvider.fromDescriptor(offerer.descriptor)
   const offerTempId = fromHexString(contract.offerTempIdHex)
@@ -118,7 +115,7 @@ export function buildOffer(ddk: any, vectors: CompatVectors): Uint8Array {
     offerCollateralSats: BigInt(contract.offerCollateralSats),
     party: {
       fundingPubkey: offererKeys.fundingPubkey(offerTempId),
-      fundingInputs: [offererFundingInput(ddk, vectors)],
+      fundingInputs: [fundingInput(ddk, Transaction, offerer)],
       payoutSpk: fromHexString(offerer.payoutSpkHex),
       payoutSerialId: 1n,
       changeSpk: fromHexString(offerer.changeSpkHex),
@@ -135,25 +132,18 @@ export function buildOffer(ddk: any, vectors: CompatVectors): Uint8Array {
 /** Accepts contract 1's offer (fresh adaptor signatures — not reproducible). */
 export function buildAccept(
   ddk: any,
+  Transaction: any,
   vectors: CompatVectors,
   offer: Uint8Array,
-): { accept: Uint8Array; fundingPsbt: Uint8Array } {
+): { accept: Uint8Array; fundingPsbtHex: string } {
   const { acceptor, contract } = vectors
   const acceptorKeys = ddk.ContractKeyProvider.fromDescriptor(acceptor.descriptor)
-  const acceptorInput = ddk.fundingInput(
-    fromHexString(acceptor.fundingPrevTxHex),
-    acceptor.fundingVout,
-    BigInt(acceptor.fundingSerialId),
-    0xffffffff,
-    108,
-    new Uint8Array(0),
-  )
   const result = ddk.acceptOffer(
     offer,
     {
       party: {
         fundingPubkey: acceptorKeys.fundingPubkey(ddk.offerTemporaryContractId(offer)),
-        fundingInputs: [acceptorInput],
+        fundingInputs: [fundingInput(ddk, Transaction, acceptor)],
         payoutSpk: fromHexString(acceptor.payoutSpkHex),
         payoutSerialId: 4n,
         changeSpk: fromHexString(acceptor.changeSpkHex),
@@ -165,7 +155,7 @@ export function buildAccept(
     },
     new ddk.Signers(acceptorKeys),
   )
-  return { accept: result.accept, fundingPsbt: result.fundingPsbt }
+  return { accept: result.accept, fundingPsbtHex: result.fundingPsbt.toHex() }
 }
 
 /** Builds contract 2's (splice successor) offer — fully deterministic. */
@@ -203,11 +193,7 @@ export function buildSpliceOffer(
 }
 
 /** Accepts contract 2 (single-funded; fresh adaptor signatures). */
-export function buildSpliceAccept(
-  ddk: any,
-  vectors: CompatVectors,
-  offer2: Uint8Array,
-): { accept2: Uint8Array; fundingPsbt2: Uint8Array } {
+export function buildSpliceAccept(ddk: any, vectors: CompatVectors, offer2: Uint8Array): { accept2: Uint8Array } {
   const { acceptor, contract, splice } = vectors
   const acceptorKeys = ddk.ContractKeyProvider.fromDescriptor(acceptor.descriptor)
   const result = ddk.acceptOffer(
@@ -227,7 +213,7 @@ export function buildSpliceAccept(
     },
     new ddk.Signers(acceptorKeys),
   )
-  return { accept2: result.accept, fundingPsbt2: result.fundingPsbt }
+  return { accept2: result.accept }
 }
 
 /**
@@ -235,7 +221,11 @@ export function buildSpliceAccept(
  * keyed like `expected`. Also regenerates a fresh accept/sign pair for both
  * contracts to prove the current build produces valid messages.
  */
-export async function runDdkReplay(ddk: any, vectors: CompatVectors): Promise<Record<string, string>> {
+export async function runDdkReplay(
+  ddk: any,
+  Transaction: any,
+  vectors: CompatVectors,
+): Promise<Record<string, string>> {
   const { offerer, acceptor, contract, splice, transcript } = vectors
   const out: Record<string, string> = {}
 
@@ -248,34 +238,32 @@ export async function runDdkReplay(ddk: any, vectors: CompatVectors): Promise<Re
     new ddk.DescriptorWallet(acceptor.descriptor),
   )
   // --- contract 1: the offer must reproduce byte-exactly ---
-  out.offerHex = toHexString(buildOffer(ddk, vectors))
+  out.offerHex = toHexString(buildOffer(ddk, Transaction, vectors))
 
   const offer = fromHexString(transcript.offerHex)
   const accept = fromHexString(transcript.acceptHex)
   const sign = fromHexString(transcript.signHex)
   ddk.validateOffer(offer, contract.minTimeoutInterval, contract.maxTimeoutInterval, BigInt(contract.nowUnix))
   ddk.validateAccept(offer, accept)
-  ddk.validateSign(offer, accept, sign)
+  ddk.verifyContract(offer, accept, sign)
 
   // Fresh accept/sign viability: new adaptor signatures every run, so no byte
   // comparison — but they must validate, and the fresh accept must imply the
   // exact same funding PSBT as the committed transcript.
-  const fresh = buildAccept(ddk, vectors, offer)
+  const fresh = buildAccept(ddk, Transaction, vectors, offer)
   ddk.validateAccept(offer, fresh.accept)
-  out.freshAcceptPsbtHex = toHexString(fresh.fundingPsbt)
+  out.freshAcceptPsbtHex = fresh.fundingPsbtHex
   const freshSign = await ddk.signAccept(offer, fresh.accept, offererSigners)
-  ddk.validateSign(offer, fresh.accept, freshSign.sign)
+  ddk.verifyContract(offer, fresh.accept, freshSign.sign)
 
   // --- deterministic derivations from the committed transcript ---
-  out.fundingPsbtHex = toHexString(ddk.createFundingPsbt(offer, accept))
-  out.fundingTxHex = toHexString(await ddk.finalizeSign(offer, accept, sign, acceptorSigners))
+  out.fundingPsbtHex = ddk.signRequest(offer, accept).funding.psbt.toHex()
+  out.fundingTxHex = (await ddk.finalizeSign(offer, accept, sign, acceptorSigners)).toHex()
   out.contractIdHex = toHexString(ddk.computeContractId(offer, accept))
-  out.cetHex = toHexString(
-    ddk.contractCetTransaction(offer, accept, sign, [
-      { oracleIndex: 0, attestation: fromHexString(contract.attestationHex) },
-    ]),
-  )
-  out.refundHex = toHexString(ddk.contractRefundTransaction(offer, accept, sign))
+  out.cetHex = ddk
+    .settleCet(offer, accept, sign, [{ oracleIndex: 0, attestation: fromHexString(contract.attestationHex) }])
+    .toHex()
+  out.refundHex = ddk.settleRefund(offer, accept, sign).toHex()
 
   // --- contract 2: splice successor ---
   const { spliceInput, offer2 } = buildSpliceOffer(ddk, vectors, offer, accept, sign)
@@ -287,21 +275,19 @@ export async function runDdkReplay(ddk: any, vectors: CompatVectors): Promise<Re
   const sign2 = fromHexString(transcript.sign2Hex)
   ddk.validateOffer(offer2Committed, contract.minTimeoutInterval, contract.maxTimeoutInterval, BigInt(contract.nowUnix))
   ddk.validateAccept(offer2Committed, accept2)
-  ddk.validateSign(offer2Committed, accept2, sign2)
+  ddk.verifyContract(offer2Committed, accept2, sign2)
 
   const fresh2 = buildSpliceAccept(ddk, vectors, offer2Committed)
   ddk.validateAccept(offer2Committed, fresh2.accept2)
   const freshSign2 = await ddk.signAccept(offer2Committed, fresh2.accept2, offererSigners)
-  ddk.validateSign(offer2Committed, fresh2.accept2, freshSign2.sign)
+  ddk.verifyContract(offer2Committed, fresh2.accept2, freshSign2.sign)
 
-  out.fundingPsbt2Hex = toHexString(ddk.createFundingPsbt(offer2Committed, accept2))
-  out.fundingTx2Hex = toHexString(await ddk.finalizeSign(offer2Committed, accept2, sign2, acceptorSigners))
+  out.fundingPsbt2Hex = ddk.signRequest(offer2Committed, accept2).funding.psbt.toHex()
+  out.fundingTx2Hex = (await ddk.finalizeSign(offer2Committed, accept2, sign2, acceptorSigners)).toHex()
   out.contractId2Hex = toHexString(ddk.computeContractId(offer2Committed, accept2))
-  out.cet2Hex = toHexString(
-    ddk.contractCetTransaction(offer2Committed, accept2, sign2, [
-      { oracleIndex: 0, attestation: fromHexString(splice.attestationHex) },
-    ]),
-  )
+  out.cet2Hex = ddk
+    .settleCet(offer2Committed, accept2, sign2, [{ oracleIndex: 0, attestation: fromHexString(splice.attestationHex) }])
+    .toHex()
 
   return out
 }

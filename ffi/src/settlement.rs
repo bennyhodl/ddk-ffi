@@ -7,13 +7,22 @@
 //! secret decrypts both. The refund signatures are in the same messages in
 //! the clear. Neither party needs a key to settle, and both build the same
 //! transaction.
-use crate::contract::{decode_msg, ContractError, OracleAttestationRef};
-use bitcoin::sighash::EcdsaSighashType;
-use bitcoin::{Transaction, Witness};
+use crate::error::ContractError;
+use crate::primitives::oracle_secret;
+use crate::wire::{self, AcceptMessage, OfferMessage, OracleAttestation, SignMessage};
+use bitcoin::Transaction;
 use ddk::contract as ddk_contract;
 use ddk::ddk_manager::contract::execution_contract_infos;
 use ddk_messages::{AcceptDlc, OfferDlc, SignDlc};
 use secp256k1_zkp::{ecdsa::Signature, EcdsaAdaptorSignature, Secp256k1};
+
+/// An oracle's attestation and which of the contract's oracles it is.
+#[derive(Clone, uniffi::Record)]
+pub struct OracleAttestationRef {
+    /// The index of the attesting oracle in the contract info's announcements.
+    pub oracle_index: u32,
+    pub attestation: OracleAttestation,
+}
 
 struct Settlement {
     offer: OfferDlc,
@@ -25,10 +34,12 @@ struct Settlement {
 impl Settlement {
     /// Rebuilds the contract's transactions, under the old fee rule when the
     /// sign message's contract id says the contract was made under it.
-    fn new(offer: &[u8], accept: &[u8], sign: &[u8]) -> Result<Self, ContractError> {
-        let offer: OfferDlc = decode_msg(offer, "offer")?;
-        let accept: AcceptDlc = decode_msg(accept, "accept")?;
-        let sign: SignDlc = decode_msg(sign, "sign")?;
+    fn new(
+        offer: &OfferMessage,
+        accept: &AcceptMessage,
+        sign: &SignMessage,
+    ) -> Result<Self, ContractError> {
+        let (offer, accept, sign) = (offer.decode()?, accept.decode()?, sign.decode()?);
         let transactions = ddk_contract::create_signed_dlc_transactions(&offer, &accept, &sign)?;
         Ok(Self {
             offer,
@@ -46,8 +57,13 @@ impl Settlement {
     ) -> Result<(Transaction, Signature, Signature), ContractError> {
         let attestations = attestations
             .into_iter()
-            .map(OracleAttestationRef::into_rust)
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(|reference| {
+                Ok((
+                    reference.oracle_index as usize,
+                    reference.attestation.decode()?,
+                ))
+            })
+            .collect::<Result<Vec<_>, ContractError>>()?;
         let offer_signatures: Vec<EcdsaAdaptorSignature> =
             (&self.sign.cet_adaptor_signatures).into();
         let accept_signatures: Vec<EcdsaAdaptorSignature> =
@@ -107,7 +123,7 @@ impl Settlement {
                         }
                     })?;
                 }
-                let secret = crate::signatures_to_secret(&oracle_signatures).map_err(dlc_error)?;
+                let secret = oracle_secret(oracle_signatures.iter().flatten())?;
                 let offer_signature = offer_signatures[range.adaptor_index]
                     .decrypt(&secret)
                     .map_err(dlc_error)?;
@@ -133,7 +149,7 @@ impl Settlement {
         mut transaction: Transaction,
         offer_signature: Signature,
         accept_signature: Signature,
-    ) -> Result<Vec<u8>, ContractError> {
+    ) -> Result<Transaction, ContractError> {
         let secp = Secp256k1::new();
         let script = &self.transactions.funding_witness_script;
         let value = self.transactions.get_fund_output().value;
@@ -163,17 +179,12 @@ impl Settlement {
         .map_err(|e| ContractError::InvalidAccept {
             message: format!("invalid settlement signature: {e}"),
         })?;
-        let offer_signature = ddk_dlc::util::finalize_sig(&offer_signature, EcdsaSighashType::All);
-        let accept_signature =
-            ddk_dlc::util::finalize_sig(&accept_signature, EcdsaSighashType::All);
-        let (first, second) = if offer_pubkey.serialize() < accept_pubkey.serialize() {
-            (offer_signature, accept_signature)
-        } else {
-            (accept_signature, offer_signature)
-        };
-        transaction.input[0].witness =
-            Witness::from_slice(&[vec![], first, second, script.as_bytes().to_vec()]);
-        Ok(bitcoin::consensus::serialize(&transaction))
+        transaction.input[0].witness = ddk_dlc::util::multisig_witness(
+            script,
+            (*offer_pubkey, offer_signature),
+            (*accept_pubkey, accept_signature),
+        );
+        Ok(transaction)
     }
 }
 
@@ -183,48 +194,51 @@ fn dlc_error(error: impl std::fmt::Display) -> ContractError {
     }
 }
 
-/// The signed CET the attestations select, consensus serialized and ready to
-/// broadcast. Validates the attestations against the contract's announcements
+/// The signed CET the attestations select, ready to broadcast. Validates the attestations against the contract's announcements
 /// and both parties' adaptor signatures against their funding keys; either
 /// party builds the same transaction. Rebuilds a contract created before
 /// ddk-dlc 2.0.0-rc.4 using the sign message.
 #[uniffi::export]
-pub fn contract_cet_transaction(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-    sign: Vec<u8>,
+pub fn settle_cet(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    sign: SignMessage,
     attestations: Vec<OracleAttestationRef>,
-) -> Result<Vec<u8>, ContractError> {
+) -> Result<wire::Transaction, ContractError> {
     let settlement = Settlement::new(&offer, &accept, &sign)?;
     let (cet, offer_signature, accept_signature) = settlement.cet(attestations)?;
-    settlement.complete(cet, offer_signature, accept_signature)
+    Ok(settlement
+        .complete(cet, offer_signature, accept_signature)?
+        .into())
 }
 
-/// The signed refund, consensus serialized and ready to broadcast once its
-/// locktime passes, from the refund signatures in the accept and sign messages.
+/// The signed refund, ready to broadcast once its locktime passes, from the refund signatures in the accept and sign messages.
 #[uniffi::export]
-pub fn contract_refund_transaction(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-    sign: Vec<u8>,
-) -> Result<Vec<u8>, ContractError> {
+pub fn settle_refund(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    sign: SignMessage,
+) -> Result<wire::Transaction, ContractError> {
     let settlement = Settlement::new(&offer, &accept, &sign)?;
-    settlement.complete(
-        settlement.transactions.refund.clone(),
-        settlement.sign.refund_signature,
-        settlement.accept.refund_signature,
-    )
+    Ok(settlement
+        .complete(
+            settlement.transactions.refund.clone(),
+            settlement.sign.refund_signature,
+            settlement.accept.refund_signature,
+        )?
+        .into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::tests::sign_accept;
+    use crate::contract::accept_offer;
     use crate::contract::tests::{attestation_ref, signers, single_funded_offer};
-    use crate::contract::{accept_offer, encode_msg};
+    use crate::contract::tests::{settled_cet, settled_refund, sign_accept};
+    use bitcoin::sighash::EcdsaSighashType;
     use secp256k1_zkp::PublicKey;
 
-    fn signed_contract() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    fn signed_contract() -> (OfferMessage, AcceptMessage, SignMessage) {
         let fixture = single_funded_offer();
         let accept = accept_offer(
             fixture.offer.clone(),
@@ -247,12 +261,11 @@ mod tests {
     /// signatures over the funding output that verify against the two
     /// published funding keys.
     fn assert_spends_funding_output(
-        transaction: &[u8],
-        offer: &[u8],
-        accept: &[u8],
-        sign: &[u8],
-    ) -> Transaction {
-        let transaction: Transaction = bitcoin::consensus::deserialize(transaction).unwrap();
+        transaction: &Transaction,
+        offer: &OfferMessage,
+        accept: &AcceptMessage,
+        sign: &SignMessage,
+    ) {
         let settlement = Settlement::new(offer, accept, sign).unwrap();
         let fund_txid = settlement.transactions.fund.compute_txid();
         assert_eq!(transaction.input[0].previous_output.txid, fund_txid);
@@ -278,7 +291,7 @@ mod tests {
             ddk_dlc::verify_tx_input_sig(
                 &secp,
                 &signature,
-                &transaction,
+                transaction,
                 0,
                 &settlement.transactions.funding_witness_script,
                 settlement.transactions.get_fund_output().value,
@@ -286,7 +299,6 @@ mod tests {
             )
             .unwrap();
         }
-        transaction
     }
 
     /// No key is involved: both CET signatures decrypt from the adaptor
@@ -295,36 +307,35 @@ mod tests {
     #[test]
     fn settlement_needs_only_the_messages_and_the_attestation() {
         let (offer, accept, sign) = signed_contract();
-        let cet = contract_cet_transaction(
+        let cet = settled_cet(
             offer.clone(),
             accept.clone(),
             sign.clone(),
             vec![attestation_ref("up")],
         )
         .unwrap();
-        let cet = assert_spends_funding_output(&cet, &offer, &accept, &sign);
+        assert_spends_funding_output(&cet, &offer, &accept, &sign);
         let settlement = Settlement::new(&offer, &accept, &sign).unwrap();
         assert_eq!(
             cet.compute_txid(),
             settlement.transactions.cets[0].compute_txid()
         );
 
-        let down = contract_cet_transaction(
+        let down = settled_cet(
             offer.clone(),
             accept.clone(),
             sign.clone(),
             vec![attestation_ref("down")],
         )
         .unwrap();
-        let down = assert_spends_funding_output(&down, &offer, &accept, &sign);
+        assert_spends_funding_output(&down, &offer, &accept, &sign);
         assert_eq!(
             down.compute_txid(),
             settlement.transactions.cets[1].compute_txid()
         );
 
-        let refund =
-            contract_refund_transaction(offer.clone(), accept.clone(), sign.clone()).unwrap();
-        let refund = assert_spends_funding_output(&refund, &offer, &accept, &sign);
+        let refund = settled_refund(offer.clone(), accept.clone(), sign.clone()).unwrap();
+        assert_spends_funding_output(&refund, &offer, &accept, &sign);
         assert_eq!(
             refund.compute_txid(),
             settlement.transactions.refund.compute_txid()
@@ -337,22 +348,17 @@ mod tests {
     fn settlement_verifies_both_parties_signatures() {
         let (offer, accept, sign) = signed_contract();
 
-        let mut wrong_refund: AcceptDlc = decode_msg(&accept, "accept").unwrap();
-        wrong_refund.refund_signature = decode_msg::<SignDlc>(&sign, "sign")
-            .unwrap()
-            .refund_signature;
-        let result =
-            contract_refund_transaction(offer.clone(), encode_msg(&wrong_refund), sign.clone());
+        let mut wrong_refund = accept.decode().unwrap();
+        wrong_refund.refund_signature = sign.decode().unwrap().refund_signature;
+        let result = settled_refund(offer.clone(), wrong_refund.into(), sign.clone());
         assert!(matches!(result, Err(ContractError::InvalidAccept { .. })));
 
-        let mut wrong_adaptor: SignDlc = decode_msg(&sign, "sign").unwrap();
-        wrong_adaptor.cet_adaptor_signatures = decode_msg::<AcceptDlc>(&accept, "accept")
-            .unwrap()
-            .cet_adaptor_signatures;
-        let result = contract_cet_transaction(
+        let mut wrong_adaptor = sign.decode().unwrap();
+        wrong_adaptor.cet_adaptor_signatures = accept.decode().unwrap().cet_adaptor_signatures;
+        let result = settled_cet(
             offer,
             accept,
-            encode_msg(&wrong_adaptor),
+            wrong_adaptor.into(),
             vec![attestation_ref("up")],
         );
         assert!(matches!(result, Err(ContractError::InvalidSign { .. })));

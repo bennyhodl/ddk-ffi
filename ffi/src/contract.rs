@@ -1,258 +1,22 @@
-//! FFI bindings for the stateless DLC contract API and deterministic contract
-//! key derivation, backed by the `ddk::contract` module.
+//! The contract lifecycle with this party's keys in reach: create, accept,
+//! sign, finalize, and what can be read from or checked in the messages.
 //!
-//! Consumers own key lookup through `ContractSignerProvider`. The built-in
-//! `ContractKeyProvider` is one such provider with nothing stored: both
-//! parties derive their key from the offer's temporary id, and every request
-//! names that id, so any provider built from the seed can sign, in any
-//! process. Splice signing recovers the previous contract's temporary id from
-//! the splice input.
+//! Every function works from the wire messages alone and stores nothing. To
+//! sign with keys held somewhere else, see [`crate::external`].
 
-use crate::signer::{
-    ContractKeyRequest, ContractSigner, ContractSignerProvider, PrivateKeySigner, Signers,
+use crate::error::ContractError;
+use crate::signer::Signers;
+use crate::wire::{
+    parse_network, to_array_32, AcceptMessage, ContractInfo, FundingInput, OfferMessage, Psbt,
+    PublicKey, SignMessage, Transaction, Txid,
 };
-use std::str::FromStr;
+use bitcoin::{Amount, ScriptBuf};
+use ddk::contract::{self as ddk_contract, advanced, external as ddk_external};
+use ddk::ddk_manager::contract::{execution_contract_infos, ContractDescriptor};
+use ddk_messages::OfferDlc;
 use std::sync::Arc;
 
-use bitcoin::bip32::Xpriv;
-use bitcoin::psbt::Psbt;
-use bitcoin::{Amount, Network, ScriptBuf, Transaction};
-use lightning::util::ser::{Readable, Writeable};
-use secp256k1_zkp::PublicKey;
-
-use ddk::contract as ddk_contract;
-use ddk::ddk_manager;
-use ddk_contract::{
-    AcceptOfferParams as RustAcceptOfferParams, CreateOfferParams as RustCreateOfferParams,
-    Party as RustParty, PartyParams as RustPartyParams,
-};
-use ddk_messages::contract_msgs::ContractInfo;
-use ddk_messages::oracle_msgs::OracleAttestation;
-use ddk_messages::{AcceptDlc, FundingInput, OfferDlc, SignDlc};
-
-/// Errors returned by the stateless contract API.
-///
-/// Mirrors [`ddk::contract::ContractError`] as a uniffi error so the typed
-/// variants survive across the binding boundary. Variants carry plain strings.
-#[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum ContractError {
-    #[error("invalid offer: {message}")]
-    InvalidOffer { message: String },
-    #[error("invalid accept: {message}")]
-    InvalidAccept { message: String },
-    #[error("invalid sign: {message}")]
-    InvalidSign { message: String },
-    #[error("invalid funding input: {message}")]
-    InvalidFundingInput { message: String },
-    #[error("PSBT mismatch: {message}")]
-    PsbtMismatch { message: String },
-    #[error("PSBT input {input_index} does not have a finalized witness")]
-    MissingFinalizedInput { input_index: u32 },
-    #[error("PSBT input {input_index} has an unsupported script type")]
-    UnsupportedScriptType { input_index: u32 },
-    #[error("invalid attestation: {message}")]
-    InvalidAttestation { message: String },
-    #[error("no contract outcome matches the given attestations")]
-    NoMatchingOutcome,
-    #[error("descriptor error: {message}")]
-    Descriptor { message: String },
-    #[error("wallet error: {message}")]
-    Wallet { message: String },
-    #[error("BIP32 error: {message}")]
-    Bip32 { message: String },
-    #[error("DLC error: {message}")]
-    Dlc { message: String },
-    #[error("contract key error: {message}")]
-    Key { message: String },
-    /// A message or PSBT could not be (de)serialized at the FFI boundary.
-    #[error("serialization error: {message}")]
-    Serialization { message: String },
-    /// The network string was not one of bitcoin/testnet/signet/regtest.
-    #[error("invalid network: {message}")]
-    InvalidNetwork { message: String },
-    /// A byte argument had the wrong length (e.g. a 32-byte id).
-    #[error("invalid length for {field}: expected {expected}, got {actual}")]
-    InvalidLength {
-        field: String,
-        expected: u32,
-        actual: u32,
-    },
-    /// The operation does not support this contract, e.g. external signing of
-    /// a numeric-outcome contract.
-    #[error("unsupported: {message}")]
-    Unsupported { message: String },
-}
-
-impl From<ddk_contract::ContractError> for ContractError {
-    fn from(error: ddk_contract::ContractError) -> Self {
-        use ddk_contract::ContractError as E;
-        match error {
-            E::InvalidOffer(message) => ContractError::InvalidOffer { message },
-            E::InvalidAccept(message) => ContractError::InvalidAccept { message },
-            E::InvalidSign(message) => ContractError::InvalidSign { message },
-            E::InvalidFundingInput(message) => ContractError::InvalidFundingInput { message },
-            E::PsbtMismatch(message) => ContractError::PsbtMismatch { message },
-            E::MissingFinalizedInput { input_index } => ContractError::MissingFinalizedInput {
-                input_index: input_index as u32,
-            },
-            E::UnsupportedScriptType { input_index } => ContractError::UnsupportedScriptType {
-                input_index: input_index as u32,
-            },
-            E::InvalidAttestation(message) => ContractError::InvalidAttestation { message },
-            E::NoMatchingOutcome => ContractError::NoMatchingOutcome,
-            E::Descriptor(message) => ContractError::Descriptor { message },
-            E::Wallet(message) => ContractError::Wallet { message },
-            E::Bip32(message) => ContractError::Bip32 { message },
-            E::Dlc(message) => ContractError::Dlc { message },
-            E::Key(message) => ContractError::Key { message },
-        }
-    }
-}
-
-/// Parses a network string (`bitcoin` / `testnet` / `signet` / `regtest`).
-pub(crate) fn parse_network(network: &str) -> Result<Network, ContractError> {
-    Network::from_str(network).map_err(|_| ContractError::InvalidNetwork {
-        message: network.to_string(),
-    })
-}
-
-/// Converts a byte vector to a fixed 32-byte array, erroring on length mismatch.
-pub(crate) fn to_array_32(bytes: &[u8], field: &str) -> Result<[u8; 32], ContractError> {
-    bytes.try_into().map_err(|_| ContractError::InvalidLength {
-        field: field.to_string(),
-        expected: 32,
-        actual: bytes.len() as u32,
-    })
-}
-
-/// Deterministically derives DLC contract funding keys from a master extended
-/// private key. Secret keys never leave this object.
-///
-/// Construct one from whatever key material the consumer holds, then call
-/// [`ContractKeyProvider::funding_pubkey`] to obtain the public key to publish
-/// in an offer/accept message.
-#[derive(uniffi::Object)]
-pub struct ContractKeyProvider {
-    pub(crate) inner: ddk_contract::ContractKeyProvider,
-}
-
-#[uniffi::export]
-impl ContractKeyProvider {
-    /// Builds a provider from a BIP39 mnemonic (with optional passphrase).
-    #[uniffi::constructor]
-    pub fn from_mnemonic(
-        mnemonic: String,
-        passphrase: Option<String>,
-        network: String,
-    ) -> Result<Arc<Self>, ContractError> {
-        let network = parse_network(&network)?;
-        let inner = ddk_contract::ContractKeyProvider::from_mnemonic(
-            &mnemonic,
-            passphrase.as_deref(),
-            network,
-        )?;
-        Ok(Arc::new(Self { inner }))
-    }
-
-    /// Builds a provider from a raw seed (for example the 64 bytes produced by
-    /// `convert_mnemonic_to_seed`).
-    #[uniffi::constructor]
-    pub fn from_seed(seed: Vec<u8>, network: String) -> Result<Arc<Self>, ContractError> {
-        let network = parse_network(&network)?;
-        let inner = ddk_contract::ContractKeyProvider::from_seed(&seed, network)?;
-        Ok(Arc::new(Self { inner }))
-    }
-
-    /// Builds a provider from a 78-byte encoded master extended private key
-    /// (the encoding produced by `create_extkey_from_seed`).
-    #[uniffi::constructor]
-    pub fn from_xprv(xprv: Vec<u8>) -> Result<Arc<Self>, ContractError> {
-        let xprv = Xpriv::decode(&xprv).map_err(|e| ContractError::Bip32 {
-            message: e.to_string(),
-        })?;
-        Ok(Arc::new(Self {
-            inner: ddk_contract::ContractKeyProvider::from_xprv(xprv),
-        }))
-    }
-
-    /// Builds a provider from an output descriptor that carries an extended
-    /// private key (e.g. `wpkh(xprv.../84h/1h/0h/0/*)`). Watch-only descriptors
-    /// are rejected; the descriptor's own path/wildcard is not applied to
-    /// contract-key derivation.
-    #[uniffi::constructor]
-    pub fn from_descriptor(descriptor: String) -> Result<Arc<Self>, ContractError> {
-        let inner = ddk_contract::ContractKeyProvider::from_descriptor(&descriptor)?;
-        Ok(Arc::new(Self { inner }))
-    }
-
-    /// The 33-byte compressed funding public key for a contract, from the
-    /// offer's 32-byte temporary id. The offering party chooses that id and
-    /// publishes this key in the offer; the accepting party reads the id from
-    /// the offer ([`offer_temporary_contract_id`]) and publishes this key in
-    /// the accept.
-    pub fn funding_pubkey(&self, temporary_contract_id: Vec<u8>) -> Result<Vec<u8>, ContractError> {
-        let temp_id = to_array_32(&temporary_contract_id, "temporary_contract_id")?;
-        Ok(self.inner.funding_pubkey(temp_id)?.serialize().to_vec())
-    }
-
-    /// Derive the key a request names: from its temporary contract id, under
-    /// the current scheme or the legacy one, whichever reproduces the
-    /// published funding public key. Nothing is stored, so a provider built
-    /// from the seed in any process can sign.
-    pub fn get_signer(
-        &self,
-        key: ContractKeyRequest,
-    ) -> Result<Arc<dyn ContractSigner>, ContractError> {
-        let temp_id = to_array_32(&key.temporary_contract_id, "temporary_contract_id")?;
-        let pubkey =
-            PublicKey::from_slice(&key.funding_pubkey).map_err(|e| ContractError::Key {
-                message: e.to_string(),
-            })?;
-        let secret = self.inner.funding_secret_key_for_pubkey(temp_id, &pubkey)?;
-        Ok(Arc::new(PrivateKeySigner { secret }))
-    }
-}
-
-impl ContractSignerProvider for ContractKeyProvider {
-    fn get_signer(
-        &self,
-        key: ContractKeyRequest,
-    ) -> Result<Arc<dyn ContractSigner>, ContractError> {
-        self.get_signer(key)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Serialization helpers
-//
-// Wire messages (OfferDlc/AcceptDlc/SignDlc/ContractInfo/FundingInput) cross the
-// FFI boundary as their lightning `Writeable` (TLV) encoding — the same bytes
-// node-dlc/BAL produce. PSBTs use the standard BIP-174 serialization; the final
-// signed funding transaction uses Bitcoin consensus serialization.
-// ---------------------------------------------------------------------------
-
-pub(crate) fn encode_msg<T: Writeable>(msg: &T) -> Vec<u8> {
-    msg.encode()
-}
-
-pub(crate) fn decode_msg<T: Readable>(bytes: &[u8], what: &str) -> Result<T, ContractError> {
-    let mut cursor = lightning::io::Cursor::new(bytes);
-    T::read(&mut cursor).map_err(|e| ContractError::Serialization {
-        message: format!("failed to decode {what}: {e:?}"),
-    })
-}
-
-pub(crate) fn decode_psbt(bytes: &[u8]) -> Result<Psbt, ContractError> {
-    Psbt::deserialize(bytes).map_err(|e| ContractError::Serialization {
-        message: format!("failed to decode PSBT: {e}"),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Parameter / result records
-// ---------------------------------------------------------------------------
-
-/// Identifies which party's funding inputs an operation applies to.
+/// One side of a contract.
 #[derive(Clone, Copy, uniffi::Enum)]
 pub enum Party {
     /// The party that created the offer.
@@ -261,70 +25,66 @@ pub enum Party {
     Accept,
 }
 
-impl From<Party> for RustParty {
+impl From<Party> for ddk_contract::Party {
     fn from(party: Party) -> Self {
         match party {
-            Party::Offer => RustParty::Offer,
-            Party::Accept => RustParty::Accept,
+            Party::Offer => Self::Offer,
+            Party::Accept => Self::Accept,
         }
     }
 }
 
-/// One party's Bitcoin-level contract data (mirrors [`ddk::contract::PartyParams`]).
+/// One party's side of a new contract.
 #[derive(Clone, uniffi::Record)]
 pub struct ContractPartyParams {
-    /// The 33-byte compressed DLC funding public key.
-    pub funding_pubkey: Vec<u8>,
-    /// The wallet UTXOs this party contributes, each a wire-encoded `FundingInput`.
-    pub funding_inputs: Vec<Vec<u8>>,
-    /// The script pubkey (raw bytes) CET and refund payouts are sent to.
-    pub payout_spk: Vec<u8>,
-    /// Serial id ordering the payout output; randomly generated when `None`.
+    /// The 33-byte compressed contract funding public key.
+    pub funding_pubkey: PublicKey,
+    /// The coins this party contributes, from `funding_input` or
+    /// `create_dlc_splice_input`.
+    pub funding_inputs: Vec<FundingInput>,
+    /// The script CET and refund payouts are sent to.
+    pub payout_spk: ScriptBuf,
+    /// Orders the payout output; drawn at random when omitted.
     pub payout_serial_id: Option<u64>,
-    /// The script pubkey (raw bytes) funding change is sent to.
-    pub change_spk: Vec<u8>,
-    /// Serial id ordering the change output; randomly generated when `None`.
+    /// The script funding change is sent to.
+    pub change_spk: ScriptBuf,
+    /// Orders the change output; drawn at random when omitted.
     pub change_serial_id: Option<u64>,
 }
 
-impl ContractPartyParams {
-    fn into_rust(self) -> Result<RustPartyParams, ContractError> {
-        let funding_pubkey =
-            PublicKey::from_slice(&self.funding_pubkey).map_err(|e| ContractError::Key {
-                message: format!("invalid funding pubkey: {e}"),
-            })?;
-        let funding_inputs = self
-            .funding_inputs
-            .iter()
-            .map(|bytes| decode_msg::<FundingInput>(bytes, "funding input"))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(RustPartyParams {
-            funding_pubkey,
-            funding_inputs,
-            payout_spk: ScriptBuf::from_bytes(self.payout_spk),
-            payout_serial_id: self.payout_serial_id,
-            change_spk: ScriptBuf::from_bytes(self.change_spk),
-            change_serial_id: self.change_serial_id,
+impl TryFrom<ContractPartyParams> for ddk_contract::PartyParams {
+    type Error = ContractError;
+
+    fn try_from(params: ContractPartyParams) -> Result<Self, ContractError> {
+        Ok(Self {
+            funding_pubkey: params.funding_pubkey.decode()?,
+            funding_inputs: params
+                .funding_inputs
+                .iter()
+                .map(FundingInput::decode)
+                .collect::<Result<_, _>>()?,
+            payout_spk: params.payout_spk,
+            payout_serial_id: params.payout_serial_id,
+            change_spk: params.change_spk,
+            change_serial_id: params.change_serial_id,
         })
     }
 }
 
-/// Parameters for [`create_offer`] (mirrors [`ddk::contract::CreateOfferParams`]).
-#[derive(uniffi::Record)]
+/// Parameters for [`create_offer`].
+#[derive(Clone, uniffi::Record)]
 pub struct CreateOfferParams {
     /// The 32-byte chain hash the contract settles on.
     pub chain_hash: Vec<u8>,
-    /// The 32-byte temporary contract id; randomly generated when `None`.
+    /// The 32-byte temporary contract id; drawn at random when omitted.
     pub temporary_contract_id: Option<Vec<u8>>,
-    /// The contract payout and oracle information, wire-encoded `ContractInfo`.
-    pub contract_info: Vec<u8>,
+    /// The contract's payouts and oracles.
+    pub contract_info: ContractInfo,
     /// The collateral, in satoshis, contributed by the offering party.
-    pub offer_collateral_sats: u64,
-    /// The offering party's Bitcoin-level contract data.
+    pub offer_collateral_sats: Amount,
     pub party: ContractPartyParams,
-    /// Serial id ordering the funding output; randomly generated when `None`.
+    /// Orders the funding output; drawn at random when omitted.
     pub fund_output_serial_id: Option<u64>,
-    /// The fee rate, in satoshis per virtual byte.
     pub fee_rate_per_vb: u64,
     /// The earliest time CETs can be broadcast; not after the closest oracle
     /// event maturity. The offer's creation time lets a CET settle as soon as
@@ -336,33 +96,9 @@ pub struct CreateOfferParams {
     pub contract_flags: u8,
 }
 
-impl CreateOfferParams {
-    fn into_rust(self) -> Result<RustCreateOfferParams, ContractError> {
-        let chain_hash = to_array_32(&self.chain_hash, "chain_hash")?;
-        let temporary_contract_id = self
-            .temporary_contract_id
-            .map(|bytes| to_array_32(&bytes, "temporary_contract_id"))
-            .transpose()?;
-        let contract_info: ContractInfo = decode_msg(&self.contract_info, "contract info")?;
-        Ok(RustCreateOfferParams {
-            chain_hash,
-            temporary_contract_id,
-            contract_info,
-            offer_collateral: Amount::from_sat(self.offer_collateral_sats),
-            party: self.party.into_rust()?,
-            fund_output_serial_id: self.fund_output_serial_id,
-            fee_rate_per_vb: self.fee_rate_per_vb,
-            cet_locktime: Some(self.cet_locktime),
-            refund_locktime: self.refund_locktime,
-            contract_flags: self.contract_flags,
-        })
-    }
-}
-
-/// Parameters for [`accept_offer`] (mirrors [`ddk::contract::AcceptOfferParams`]).
+/// Parameters for [`accept_offer`].
 #[derive(Clone, uniffi::Record)]
 pub struct AcceptOfferParams {
-    /// The accepting party's Bitcoin-level contract data.
     pub party: ContractPartyParams,
     /// The minimum accepted interval between oracle maturity and the refund locktime.
     pub min_timeout_interval: u32,
@@ -375,75 +111,103 @@ pub struct AcceptOfferParams {
     pub now_unix: u64,
 }
 
-impl AcceptOfferParams {
-    pub(crate) fn into_rust(self) -> Result<RustAcceptOfferParams, ContractError> {
-        Ok(RustAcceptOfferParams {
-            party: self.party.into_rust()?,
-            min_timeout_interval: self.min_timeout_interval,
-            max_timeout_interval: self.max_timeout_interval,
-            now_unix: self.now_unix,
-        })
+/// A contract's unsigned transactions.
+#[derive(Clone, uniffi::Record)]
+pub struct DlcTransactions {
+    pub fund: Transaction,
+    pub cets: Vec<Transaction>,
+    pub refund: Transaction,
+    /// The txid of `fund`. Signing does not change it.
+    pub fund_txid: Txid,
+    /// The index in `fund` of the 2-of-2 output every CET and the refund spend.
+    pub fund_vout: u32,
+    /// The amount in that output.
+    pub fund_value: Amount,
+    /// The 2-of-2 script that output pays to, as P2WSH.
+    pub funding_witness_script: ScriptBuf,
+}
+
+impl From<ddk_dlc::DlcTransactions> for DlcTransactions {
+    fn from(transactions: ddk_dlc::DlcTransactions) -> Self {
+        let outpoint = transactions.get_fund_outpoint();
+        Self {
+            fund_txid: outpoint.txid.into(),
+            fund_vout: outpoint.vout,
+            fund_value: transactions.get_fund_output().value,
+            fund: transactions.fund.into(),
+            cets: transactions
+                .cets
+                .into_iter()
+                .map(Transaction::from)
+                .collect(),
+            refund: transactions.refund.into(),
+            funding_witness_script: transactions.funding_witness_script,
+        }
     }
 }
 
-/// The result of [`accept_offer`].
-#[derive(uniffi::Record)]
+/// An accepted offer.
+#[derive(Clone, uniffi::Record)]
 pub struct AcceptResult {
-    /// The wire-encoded `AcceptDlc` message to send to the offering party.
-    pub accept: Vec<u8>,
-    /// The unsigned funding, CET, and refund transactions.
-    pub transactions: crate::DlcTransactions,
-    /// The BIP-174 funding PSBT ready to be signed by either party's funding source.
-    pub funding_psbt: Vec<u8>,
+    /// The message to send to the offering party.
+    pub accept: AcceptMessage,
+    /// The 32-byte id of the contract.
+    pub contract_id: Vec<u8>,
+    pub transactions: DlcTransactions,
+    /// The funding PSBT, with whatever funding inputs the accepting party has
+    /// already signed.
+    pub funding_psbt: Psbt,
 }
 
 impl AcceptResult {
-    pub(crate) fn from_rust(result: ddk_contract::AcceptResult) -> Self {
-        AcceptResult {
-            accept: encode_msg(&result.accept),
-            transactions: crate::rust_dlc_transactions_to_uniffi(result.transactions),
-            funding_psbt: result.funding_psbt.serialize(),
+    pub(crate) fn new(offer: &OfferDlc, result: ddk_contract::AcceptResult) -> Self {
+        Self {
+            contract_id: contract_id(offer, &result.transactions),
+            accept: result.accept.into(),
+            transactions: result.transactions.into(),
+            funding_psbt: result.funding_psbt.into(),
         }
     }
 }
 
-/// The result of [`sign_accept`].
-#[derive(uniffi::Record)]
+/// A signed accept.
+#[derive(Clone, uniffi::Record)]
 pub struct SignResult {
-    /// The wire-encoded `SignDlc` message to send to the accepting party.
-    pub sign: Vec<u8>,
-    /// The unsigned funding, CET, and refund transactions.
-    pub transactions: crate::DlcTransactions,
+    /// The message to send to the accepting party.
+    pub sign: SignMessage,
+    /// The 32-byte id of the contract.
+    pub contract_id: Vec<u8>,
+    pub transactions: DlcTransactions,
 }
 
 impl SignResult {
-    pub(crate) fn from_rust(result: ddk_contract::SignResult) -> Self {
-        SignResult {
-            sign: encode_msg(&result.sign),
-            transactions: crate::rust_dlc_transactions_to_uniffi(result.transactions),
+    pub(crate) fn new(offer: &OfferDlc, result: ddk_contract::SignResult) -> Self {
+        Self {
+            contract_id: contract_id(offer, &result.transactions),
+            sign: result.sign.into(),
+            transactions: result.transactions.into(),
         }
     }
 }
 
-/// An oracle attestation paired with the position of the oracle that produced it
-/// in the contract's announcements, for [`contract_cet_transaction`].
-#[derive(uniffi::Record)]
-pub struct OracleAttestationRef {
-    /// The index of the attesting oracle in the contract info's announcements.
-    pub oracle_index: u32,
-    /// The wire-encoded `OracleAttestation`.
-    pub attestation: Vec<u8>,
+/// A contract whose three messages and every signature in them were verified.
+#[derive(Clone, uniffi::Record)]
+pub struct VerifiedContract {
+    /// The 32-byte id of the contract.
+    pub contract_id: Vec<u8>,
+    pub transactions: DlcTransactions,
 }
 
-impl OracleAttestationRef {
-    pub(crate) fn into_rust(self) -> Result<(usize, OracleAttestation), ContractError> {
-        let attestation: OracleAttestation = decode_msg(&self.attestation, "oracle attestation")?;
-        Ok((self.oracle_index as usize, attestation))
-    }
+fn contract_id(offer: &OfferDlc, transactions: &ddk_dlc::DlcTransactions) -> Vec<u8> {
+    advanced::contract_id_from_outpoint(
+        transactions.get_fund_outpoint(),
+        &offer.temporary_contract_id,
+    )
+    .to_vec()
 }
 
 // ---------------------------------------------------------------------------
-// Offer-building helpers
+// Building an offer
 // ---------------------------------------------------------------------------
 
 /// The 32-byte chain hash for a network (`bitcoin` / `testnet` / `signet` /
@@ -453,128 +217,262 @@ pub fn chain_hash_from_network(network: String) -> Result<Vec<u8>, ContractError
     Ok(ddk_contract::chain_hash_from_network(parse_network(&network)?).to_vec())
 }
 
-/// Builds a wire-encoded `FundingInput` from a wallet UTXO, ready to place in a
-/// party's `funding_inputs`.
+/// A coin to fund a contract with. Only the first two fields are needed for a
+/// P2WPKH coin.
+#[derive(Clone, uniffi::Record)]
+pub struct FundingInputParams {
+    /// The transaction that created the coin.
+    pub previous_transaction: Transaction,
+    /// The coin's output index in that transaction.
+    pub vout: u32,
+    /// Orders the input in the funding transaction; drawn at random when
+    /// omitted.
+    pub input_serial_id: Option<u64>,
+    /// `0xffffffff` when omitted.
+    pub sequence: Option<u32>,
+    /// The longest witness that will spend the coin, which the funding fee is
+    /// computed from. That of a P2WPKH spend, 108, when omitted.
+    pub max_witness_len: Option<u16>,
+    /// The witness program of a P2SH-wrapped coin.
+    pub redeem_script: Option<ScriptBuf>,
+}
+
+/// Builds a funding input from a wallet coin, for a party's `funding_inputs`.
+#[uniffi::export]
+pub fn funding_input(params: FundingInputParams) -> Result<FundingInput, ContractError> {
+    Ok(ddk_contract::funding_input(
+        &params.previous_transaction.decode()?,
+        params.vout,
+        params.input_serial_id,
+        params.sequence.unwrap_or(u32::MAX),
+        params
+            .max_witness_len
+            .unwrap_or(ddk_dlc::P2WPKH_WITNESS_SIZE as u16),
+        params.redeem_script.unwrap_or_default(),
+    )?
+    .into())
+}
+
+/// Builds the funding input that spends a previous contract's 2-of-2 funding
+/// output, from that contract's messages. An offer that carries one splices
+/// that contract; only the offering party contributes splice inputs.
 ///
-/// - `previous_transaction`: the full consensus-serialized transaction that
-///   created the UTXO being spent.
-/// - `vout`: the output index of the UTXO within that transaction.
-/// - `input_serial_id`: orders the input in the funding transaction; randomly
-///   generated when `None`.
-/// - `sequence`: the input sequence (usually `0xffffffff`).
-/// - `max_witness_len`: the input's maximum witness length (e.g. 108 for
-///   P2WPKH).
-/// - `redeem_script`: the redeem script for a P2SH input, or empty for others.
-#[uniffi::export]
-pub fn funding_input(
-    previous_transaction: Vec<u8>,
-    vout: u32,
+/// `local_party` is the side the new offering party was on in the previous
+/// contract.
+#[uniffi::export(default(input_serial_id = None))]
+pub fn create_dlc_splice_input(
+    prev_offer: OfferMessage,
+    prev_accept: AcceptMessage,
+    prev_sign: SignMessage,
+    local_party: Party,
     input_serial_id: Option<u64>,
-    sequence: u32,
-    max_witness_len: u16,
-    redeem_script: Vec<u8>,
-) -> Result<Vec<u8>, ContractError> {
-    let previous_transaction: Transaction = bitcoin::consensus::deserialize(&previous_transaction)
-        .map_err(|e| ContractError::Serialization {
-            message: format!("failed to decode previous transaction: {e}"),
-        })?;
-    let input = ddk_contract::funding_input(
-        &previous_transaction,
-        vout,
+) -> Result<FundingInput, ContractError> {
+    Ok(ddk_contract::create_dlc_splice_input(
+        &prev_offer.decode()?,
+        &prev_accept.decode()?,
+        &prev_sign.decode()?,
+        local_party.into(),
         input_serial_id,
-        sequence,
-        max_witness_len,
-        ScriptBuf::from_bytes(redeem_script),
-    )?;
-    Ok(encode_msg(&input))
+        ddk_contract::DLC_INPUT_MAX_WITNESS_LEN,
+    )?
+    .into())
 }
 
 // ---------------------------------------------------------------------------
-// Message-driven lifecycle
+// Lifecycle
 // ---------------------------------------------------------------------------
 
-/// Creates an offer. Returns the wire-encoded `OfferDlc` to send to the accepting party.
+/// Creates the offer message to send to the accepting party.
 #[uniffi::export]
-pub fn create_offer(params: CreateOfferParams) -> Result<Vec<u8>, ContractError> {
-    let offer = ddk_contract::create_offer(params.into_rust()?)?;
-    Ok(encode_msg(&offer))
+pub fn create_offer(params: CreateOfferParams) -> Result<OfferMessage, ContractError> {
+    let chain_hash = to_array_32(&params.chain_hash, "chain_hash")?;
+    let temporary_contract_id = params
+        .temporary_contract_id
+        .map(|id| to_array_32(&id, "temporary_contract_id"))
+        .transpose()?;
+    Ok(ddk_contract::create_offer(ddk_contract::CreateOfferParams {
+        chain_hash,
+        temporary_contract_id,
+        contract_info: params.contract_info.decode()?,
+        offer_collateral: params.offer_collateral_sats,
+        party: params.party.try_into()?,
+        fund_output_serial_id: params.fund_output_serial_id,
+        fee_rate_per_vb: params.fee_rate_per_vb,
+        cet_locktime: Some(params.cet_locktime),
+        refund_locktime: params.refund_locktime,
+        contract_flags: params.contract_flags,
+    })?
+    .into())
 }
+
+/// Accept an offer. The accepting party's wallet signs nothing yet: its inputs
+/// are signed in [`finalize_sign`], once the offering party has signed.
+#[uniffi::export]
+pub fn accept_offer(
+    offer: OfferMessage,
+    params: AcceptOfferParams,
+    signers: Arc<Signers>,
+) -> Result<AcceptResult, ContractError> {
+    let offer = offer.decode()?;
+    ddk_contract::validate_offer(
+        &offer,
+        params.min_timeout_interval,
+        params.max_timeout_interval,
+        params.now_unix,
+    )?;
+    let request = ddk_external::accept_request(&offer, params.party.try_into()?)?;
+    let signatures = signers.sign_contract(&offer, request.contract())?;
+    let unsigned_psbt = request.funding().psbt.clone();
+    let result = ddk_external::complete_accept(request, signatures, &unsigned_psbt)?;
+    Ok(AcceptResult::new(&offer, result))
+}
+
+/// Verify the accept and sign the contract: the contract key signs the refund,
+/// the CETs and this party's half of each spliced input, and the wallet signs
+/// this party's funding inputs. Every key is found from the messages.
+#[uniffi::export]
+pub async fn sign_accept(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    signers: Arc<Signers>,
+) -> Result<SignResult, ContractError> {
+    let offer = offer.decode()?;
+    let request = ddk_external::sign_request(&offer, &accept.decode()?)?;
+    let signatures = signers.sign_contract(&offer, request.contract())?;
+    let psbt = signers.sign_funding(&offer, request.funding()).await?;
+    let result = ddk_external::complete_sign(request, signatures, &psbt)?;
+    Ok(SignResult::new(&offer, result))
+}
+
+/// Verify the signed contract and complete the funding transaction, ready to
+/// broadcast: the wallet signs the accepting party's funding inputs, and the
+/// contract key its half of each spliced input.
+#[uniffi::export]
+pub async fn finalize_sign(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    sign: SignMessage,
+    signers: Arc<Signers>,
+) -> Result<Transaction, ContractError> {
+    let offer = offer.decode()?;
+    let request = ddk_external::finalize_request(&offer, &accept.decode()?, &sign.decode()?)?;
+    let psbt = signers.sign_funding(&offer, request.funding()).await?;
+    Ok(ddk_external::complete_finalize(request, &psbt)?.into())
+}
+
+// ---------------------------------------------------------------------------
+// Checking messages
+// ---------------------------------------------------------------------------
 
 /// Validates an offer's protocol version, funding inputs, fee rate, collateral,
 /// and oracle timeouts. `now_unix` is the caller's clock as a unix timestamp in
 /// seconds: an offer whose closest oracle event matured at or before it is
 /// rejected, because the offering party may already know the outcome.
 ///
-/// The lifecycle functions already validate internally (`accept_offer` validates
-/// the offer, `sign_accept` validates the accept, `finalize_sign` validates the
-/// sign); these `validate_*` functions expose the same checks standalone, so a
-/// consumer can independently verify a stored or received message at any time —
-/// e.g. before persisting it, or when loading it back later.
+/// [`accept_offer`] runs this itself.
 #[uniffi::export]
 pub fn validate_offer(
-    offer: Vec<u8>,
+    offer: OfferMessage,
     min_timeout_interval: u32,
     max_timeout_interval: u32,
     now_unix: u64,
 ) -> Result<(), ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    ddk_contract::validate_offer(&offer, min_timeout_interval, max_timeout_interval, now_unix)?;
-    Ok(())
+    Ok(ddk_contract::validate_offer(
+        &offer.decode()?,
+        min_timeout_interval,
+        max_timeout_interval,
+        now_unix,
+    )?)
 }
 
-/// Validates an accept message against its offer: the acceptor's CET adaptor
-/// signatures and refund signature must be valid for the contract the two
-/// messages describe. This is the same check `sign_accept` runs internally,
-/// exposed so a stored/received `AcceptDlc` can be verified on its own.
+/// Validates an accept message against its offer: the accepting party's CET
+/// adaptor signatures and refund signature must be valid for the contract the
+/// two messages describe. [`sign_accept`] runs this itself.
 #[uniffi::export]
-pub fn validate_accept(offer: Vec<u8>, accept: Vec<u8>) -> Result<(), ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&accept, "accept")?;
-    ddk_contract::advanced::verify_cet_adaptor_signatures(
-        &offer,
+pub fn validate_accept(offer: OfferMessage, accept: AcceptMessage) -> Result<(), ContractError> {
+    let accept = accept.decode()?;
+    Ok(advanced::verify_cet_adaptor_signatures(
+        &offer.decode()?,
         &accept,
-        RustParty::Accept,
+        ddk_contract::Party::Accept,
         &accept.refund_signature,
         &accept.cet_adaptor_signatures,
-    )?;
-    Ok(())
+    )?)
 }
 
-/// Validates a sign message against its offer and accept: the offerer's CET
-/// adaptor signatures and refund signature must be valid. This is the same
-/// check `finalize_sign` runs internally, exposed so a stored/received `SignDlc`
-/// can be verified on its own.
+/// Verifies that three messages describe one contract and that every signature
+/// they carry is valid: both parties' refund and CET adaptor signatures, the
+/// offering party's funding witnesses, and its half of each spliced input.
+///
+/// Use it on messages received or restored from storage. [`finalize_sign`] runs
+/// it itself. The accepting party's funding witnesses are not in the messages,
+/// so they are not covered.
 #[uniffi::export]
-pub fn validate_sign(offer: Vec<u8>, accept: Vec<u8>, sign: Vec<u8>) -> Result<(), ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&accept, "accept")?;
-    let sign: SignDlc = decode_msg(&sign, "sign")?;
-    ddk_contract::advanced::verify_cet_adaptor_signatures(
-        &offer,
-        &accept,
-        RustParty::Offer,
-        &sign.refund_signature,
-        &sign.cet_adaptor_signatures,
-    )?;
-    Ok(())
+pub fn verify_contract(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    sign: SignMessage,
+) -> Result<VerifiedContract, ContractError> {
+    let verified =
+        ddk_contract::verify_signed_contract(&offer.decode()?, &accept.decode()?, &sign.decode()?)?;
+    Ok(VerifiedContract {
+        contract_id: verified.contract_id().to_vec(),
+        transactions: verified.into_transactions().into(),
+    })
 }
 
-/// The 32-byte temporary contract id an offer carries. The accepting party
-/// passes it to `ContractKeyProvider::funding_pubkey` to derive its key for
-/// the contract, as the offering party did when it chose the id.
+// ---------------------------------------------------------------------------
+// Reading messages
+// ---------------------------------------------------------------------------
+
+/// The 32-byte temporary contract id an offer carries, which the accepting
+/// party derives its key for the contract from.
 #[uniffi::export]
-pub fn offer_temporary_contract_id(offer: Vec<u8>) -> Result<Vec<u8>, ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    Ok(offer.temporary_contract_id.to_vec())
+pub fn offer_temporary_contract_id(offer: OfferMessage) -> Result<Vec<u8>, ContractError> {
+    Ok(offer.decode()?.temporary_contract_id.to_vec())
 }
 
-/// The 32-byte contract id derived from the offer and accept messages — the
-/// stable id of the funded contract. Use it to key stored contracts.
+/// The 32-byte contract id an offer and accept produce.
 #[uniffi::export]
-pub fn compute_contract_id(offer: Vec<u8>, accept: Vec<u8>) -> Result<Vec<u8>, ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&accept, "accept")?;
-    Ok(ddk_contract::advanced::compute_contract_id(&offer, &accept)?.to_vec())
+pub fn compute_contract_id(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+) -> Result<Vec<u8>, ContractError> {
+    Ok(advanced::compute_contract_id(&offer.decode()?, &accept.decode()?)?.to_vec())
+}
+
+/// Rebuilds a contract's transactions without checking its signatures.
+///
+/// Pass `sign` for any contract that has one: a contract made before ddk
+/// 2.0.0-rc.4 was priced under an older fee rule, and only the contract id in
+/// its sign message says so.
+#[uniffi::export(default(sign = None))]
+pub fn contract_transactions(
+    offer: OfferMessage,
+    accept: AcceptMessage,
+    sign: Option<SignMessage>,
+) -> Result<DlcTransactions, ContractError> {
+    let (offer, accept) = (offer.decode()?, accept.decode()?);
+    let transactions = match sign {
+        Some(sign) => {
+            ddk_contract::create_signed_dlc_transactions(&offer, &accept, &sign.decode()?)?
+        }
+        None => ddk_contract::create_dlc_transactions(&offer, &accept)?,
+    };
+    Ok(transactions.into())
+}
+
+/// The ids of the previous contracts an offer splices, in funding-input order.
+/// Empty for an offer that splices nothing.
+#[uniffi::export]
+pub fn spliced_contract_ids(offer: OfferMessage) -> Result<Vec<Vec<u8>>, ContractError> {
+    Ok(offer
+        .decode()?
+        .funding_inputs
+        .iter()
+        .filter_map(|input| input.dlc_input.as_ref())
+        .map(|dlc_input| dlc_input.contract_id.to_vec())
+        .collect())
 }
 
 /// One row of a contract's payout table.
@@ -583,23 +481,23 @@ pub fn compute_contract_id(offer: Vec<u8>, accept: Vec<u8>) -> Result<Vec<u8>, C
 /// inclusive `[range_start, range_end]` of outcome values that share the payout.
 #[derive(uniffi::Record)]
 pub struct PayoutRow {
-    /// The outcome label (enum contracts only; `None` for numeric).
+    /// The outcome label (enum contracts only).
     pub outcome: Option<String>,
-    /// Inclusive start of the outcome range (numeric contracts only; `None` for enum).
+    /// Inclusive start of the outcome range (numeric contracts only).
     pub range_start: Option<u64>,
-    /// Inclusive end of the outcome range (numeric contracts only; `None` for enum).
+    /// Inclusive end of the outcome range (numeric contracts only).
     pub range_end: Option<u64>,
     /// The payout to the offering party, in satoshis.
-    pub offer_payout_sats: u64,
+    pub offer_payout_sats: Amount,
     /// The payout to the accepting party, in satoshis.
-    pub accept_payout_sats: u64,
+    pub accept_payout_sats: Amount,
 }
 
-/// A contract's payouts, derived from its `ContractInfo`, for display as a table.
+/// A contract's payouts, for display as a table.
 #[derive(uniffi::Record)]
 pub struct ContractPayouts {
     /// Total collateral (offer + accept), in satoshis.
-    pub total_collateral_sats: u64,
+    pub total_collateral_sats: Amount,
     /// `true` for enum contracts (rows are labeled outcomes); `false` for numeric
     /// contracts (rows are outcome ranges).
     pub is_enum: bool,
@@ -607,260 +505,79 @@ pub struct ContractPayouts {
     pub rows: Vec<PayoutRow>,
 }
 
-/// Derives the offer/accept payouts for every outcome of a contract from its
-/// wire-encoded `ContractInfo`, for building a payout table to show users.
+/// Derives both parties' payouts for every outcome of a contract.
 ///
 /// Handles both enum contracts (each row a labeled outcome) and numeric-outcome
 /// contracts (each row an inclusive outcome range that shares a single payout,
 /// as determined by the payout function and rounding intervals). Disjoint
 /// contracts contribute the rows of each of their sub-contracts.
 #[uniffi::export]
-pub fn contract_info_payouts(contract_info: Vec<u8>) -> Result<ContractPayouts, ContractError> {
-    use ddk_manager::contract::ContractDescriptor;
-
-    let contract_info: ContractInfo = decode_msg(&contract_info, "contract info")?;
-    let total_collateral = match &contract_info {
-        ContractInfo::SingleContractInfo(single) => single.total_collateral,
-        ContractInfo::DisjointContractInfo(disjoint) => disjoint.total_collateral,
-    };
-
-    let execution_infos =
-        ddk_manager::contract::execution_contract_infos(&contract_info).map_err(|e| {
-            ContractError::Dlc {
-                message: format!("invalid contract info: {e}"),
-            }
-        })?;
-
+pub fn contract_info_payouts(
+    contract_info: ContractInfo,
+) -> Result<ContractPayouts, ContractError> {
+    let contract_info = contract_info.decode()?;
+    let total_collateral = contract_info.get_total_collateral();
     let mut is_enum = true;
     let mut rows = Vec::new();
-    for info in &execution_infos {
+    for info in &execution_contract_infos(&contract_info).map_err(payout_error)? {
         match &info.contract_descriptor {
             ContractDescriptor::Enum(descriptor) => {
-                for outcome_payout in &descriptor.outcome_payouts {
-                    rows.push(PayoutRow {
-                        outcome: Some(outcome_payout.outcome.clone()),
-                        range_start: None,
-                        range_end: None,
-                        offer_payout_sats: outcome_payout.payout.offer.to_sat(),
-                        accept_payout_sats: outcome_payout.payout.accept.to_sat(),
-                    });
-                }
+                rows.extend(descriptor.outcome_payouts.iter().map(|row| PayoutRow {
+                    outcome: Some(row.outcome.clone()),
+                    range_start: None,
+                    range_end: None,
+                    offer_payout_sats: row.payout.offer,
+                    accept_payout_sats: row.payout.accept,
+                }));
             }
             ContractDescriptor::Numerical(descriptor) => {
                 is_enum = false;
-                let range_payouts =
-                    descriptor
-                        .get_range_payouts(total_collateral)
-                        .map_err(|e| ContractError::Dlc {
-                            message: format!("failed to derive payouts: {e}"),
-                        })?;
-                for range in range_payouts {
-                    let end = range.start.saturating_add(range.count.saturating_sub(1));
-                    rows.push(PayoutRow {
-                        outcome: None,
-                        range_start: Some(range.start as u64),
-                        range_end: Some(end as u64),
-                        offer_payout_sats: range.payout.offer.to_sat(),
-                        accept_payout_sats: range.payout.accept.to_sat(),
-                    });
-                }
+                let ranges = descriptor
+                    .get_range_payouts(total_collateral)
+                    .map_err(payout_error)?;
+                rows.extend(ranges.into_iter().map(|range| PayoutRow {
+                    outcome: None,
+                    range_start: Some(range.start as u64),
+                    range_end: Some(
+                        range.start.saturating_add(range.count.saturating_sub(1)) as u64
+                    ),
+                    offer_payout_sats: range.payout.offer,
+                    accept_payout_sats: range.payout.accept,
+                }));
             }
         }
     }
-
     Ok(ContractPayouts {
-        total_collateral_sats: total_collateral.to_sat(),
+        total_collateral_sats: total_collateral,
         is_enum,
         rows,
     })
 }
 
-/// Accept an offer. The accepting party signs nothing with its wallet yet;
-/// its wallet inputs are signed in [`finalize_sign`], once the offerer has
-/// signed.
-#[uniffi::export]
-pub fn accept_offer(
-    offer: Vec<u8>,
-    params: AcceptOfferParams,
-    signers: Arc<Signers>,
-) -> Result<AcceptResult, ContractError> {
-    let prepared = crate::external::prepare_accept_offer(offer, params)?;
-    let signatures =
-        crate::external::sign_contract_request(&prepared.request, signers.contract_keys.as_ref())?;
-    crate::external::complete_accept_offer(prepared.context, signatures)
-}
-
-/// Rebuilds the BIP-174 funding PSBT from the offer and accept messages, for
-/// a wallet that signs outside the lifecycle calls.
-#[uniffi::export]
-pub fn create_funding_psbt(offer: Vec<u8>, accept: Vec<u8>) -> Result<Vec<u8>, ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&accept, "accept")?;
-    let psbt = ddk_contract::create_funding_psbt(&offer, &accept)?;
-    Ok(psbt.serialize())
-}
-
-/// Rebuilds the unsigned funding, CET, and refund transactions from the messages.
-#[uniffi::export]
-pub fn dlc_transactions_from_messages(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-) -> Result<crate::DlcTransactions, ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&accept, "accept")?;
-    let transactions = ddk_contract::create_dlc_transactions(&offer, &accept)?;
-    Ok(crate::rust_dlc_transactions_to_uniffi(transactions))
-}
-
-/// Rebuilds a signed contract's transactions, to settle or splice it.
-///
-/// Unlike [`dlc_transactions_from_messages`], this also rebuilds a contract
-/// created before ddk-dlc 2.0.0-rc.4, whose single-funded funding transaction
-/// was priced under the old fee rule: the rule is chosen by which rebuild
-/// reproduces `sign`'s contract id. `contract_cet_transaction`, `contract_refund_transaction`
-/// and `create_dlc_splice_input` rebuild the same way.
-#[uniffi::export]
-pub fn dlc_transactions_from_signed_messages(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-    sign: Vec<u8>,
-) -> Result<crate::DlcTransactions, ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    let accept: AcceptDlc = decode_msg(&accept, "accept")?;
-    let sign: SignDlc = decode_msg(&sign, "sign")?;
-    let transactions = ddk_contract::create_signed_dlc_transactions(&offer, &accept, &sign)?;
-    Ok(crate::rust_dlc_transactions_to_uniffi(transactions))
-}
-
-/// Verify the accept and produce SignDlc: the contract key signs the refund,
-/// the CETs and this party's half of each spliced input, and the wallet signs
-/// this party's funding inputs. Every key is found from the messages.
-#[uniffi::export]
-pub async fn sign_accept(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-    signers: Arc<Signers>,
-) -> Result<SignResult, ContractError> {
-    let prepared = crate::external::prepare_sign_accept(offer, accept)?;
-    let contract_keys = signers.contract_keys.as_ref();
-    let contract = crate::external::sign_contract_request(&prepared.request, contract_keys)?;
-    let dlc_input_signatures =
-        crate::external::sign_dlc_inputs(&prepared.request.splice, contract_keys)?;
-    let signed_funding_psbt = crate::external::sign_wallet_inputs(
-        &prepared.context,
-        RustParty::Offer,
-        prepared.request.splice.funding_psbt,
-        signers.wallet.as_deref(),
-    )
-    .await?;
-    crate::external::complete_sign_accept(
-        prepared.context,
-        crate::external::SigningResponse {
-            contract,
-            signed_funding_psbt,
-            dlc_input_signatures,
-        },
-    )
-}
-
-/// Verify SignDlc and complete the funding transaction: the wallet signs the
-/// accepting party's funding inputs, and the contract key its half of each
-/// spliced input.
-#[uniffi::export]
-pub async fn finalize_sign(
-    offer: Vec<u8>,
-    accept: Vec<u8>,
-    sign: Vec<u8>,
-    signers: Arc<Signers>,
-) -> Result<Vec<u8>, ContractError> {
-    let request =
-        crate::external::prepare_finalize_sign(offer.clone(), accept.clone(), sign.clone())?;
-    let signatures = crate::external::sign_dlc_inputs(&request, signers.contract_keys.as_ref())?;
-    let signed_funding_psbt = crate::external::sign_wallet_inputs(
-        &crate::external::SigningContext {
-            offer: offer.clone(),
-            accept: accept.clone(),
-        },
-        RustParty::Accept,
-        request.funding_psbt,
-        signers.wallet.as_deref(),
-    )
-    .await?;
-    crate::external::finalize_sign_with_signatures(
-        offer,
-        accept,
-        sign,
-        signed_funding_psbt,
-        signatures,
-    )
-}
-
-pub use crate::settlement::{contract_cet_transaction, contract_refund_transaction};
-
-// ---------------------------------------------------------------------------
-// Splicing
-// ---------------------------------------------------------------------------
-
-/// Rebuilds the splice `FundingInput` (wire-encoded) that spends a previous
-/// contract's 2-of-2 funding output, from that contract's offer, accept and
-/// sign messages. The sign message selects the fee rule, so a contract created
-/// before ddk-dlc 2.0.0-rc.4 can be spliced too.
-///
-/// A splice is an ordinary offer whose funding inputs include this one: place
-/// it in the offering party's `funding_inputs` (only the offering party
-/// contributes splice inputs). `local_party` is the side the new offering party
-/// was on in the previous contract. The input carries the previous contract's
-/// id, which is how both parties find it again when signing
-/// through the signer provider.
-#[uniffi::export]
-pub fn create_dlc_splice_input(
-    prev_offer: Vec<u8>,
-    prev_accept: Vec<u8>,
-    prev_sign: Vec<u8>,
-    local_party: Party,
-    input_serial_id: Option<u64>,
-) -> Result<Vec<u8>, ContractError> {
-    let prev_offer: OfferDlc = decode_msg(&prev_offer, "previous offer")?;
-    let prev_accept: AcceptDlc = decode_msg(&prev_accept, "previous accept")?;
-    let prev_sign: SignDlc = decode_msg(&prev_sign, "previous sign")?;
-    let input = ddk_contract::create_dlc_splice_input(
-        &prev_offer,
-        &prev_accept,
-        &prev_sign,
-        local_party.into(),
-        input_serial_id,
-        ddk_contract::DLC_INPUT_MAX_WITNESS_LEN,
-    )?;
-    Ok(encode_msg(&input))
-}
-
-/// The ids of the previous contracts an offer splices, one per splice (DLC)
-/// funding input, in funding-input order. Empty for an offer that splices
-/// nothing.
-///
-/// This is how the accepting party finds its own records of those contracts,
-/// for inspection. Signing resolves them automatically through the provider.
-#[uniffi::export]
-pub fn spliced_contract_ids(offer: Vec<u8>) -> Result<Vec<Vec<u8>>, ContractError> {
-    let offer: OfferDlc = decode_msg(&offer, "offer")?;
-    Ok(offer
-        .funding_inputs
-        .iter()
-        .filter_map(|input| input.dlc_input.as_ref())
-        .map(|dlc_input| dlc_input.contract_id.to_vec())
-        .collect())
-}
-
-/// The `max_witness_len` of a DLC (splice) funding input (220), for building a
-/// low-level `DlcInputInfo`. [`create_dlc_splice_input`] applies it itself.
-#[uniffi::export]
-pub fn dlc_input_max_witness_len() -> u16 {
-    ddk_contract::DLC_INPUT_MAX_WITNESS_LEN
+fn payout_error(error: impl std::fmt::Display) -> ContractError {
+    ContractError::Dlc {
+        message: format!("failed to derive payouts: {error}"),
+    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::keys::ContractKeyProvider;
+    use crate::settlement::OracleAttestationRef;
+    use crate::signer::ContractSignerProvider;
+    use crate::wire;
+    use bitcoin::bip32::Xpriv;
+    use bitcoin::Network;
+    use ddk_contract::{
+        AcceptOfferParams as RustAcceptOfferParams, CreateOfferParams as RustCreateOfferParams,
+        PartyParams as RustPartyParams,
+    };
+    use ddk_messages::contract_msgs::ContractInfo;
+    use ddk_messages::oracle_msgs::OracleAttestation;
+    use ddk_messages::{AcceptDlc, FundingInput, SignDlc};
+    use lightning::util::ser::Writeable;
+    use std::str::FromStr;
 
     const MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -870,14 +587,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn funding_pubkey_is_a_deterministic_compressed_point() {
+    fn funding_pubkey_is_deterministic() {
         let provider = provider("regtest");
         let temp_id = vec![7u8; 32];
         let pk1 = provider.funding_pubkey(temp_id.clone()).unwrap();
         let pk2 = provider.funding_pubkey(temp_id).unwrap();
-        assert_eq!(pk1.len(), 33);
         assert_eq!(pk1, pk2);
-        assert!(pk1[0] == 0x02 || pk1[0] == 0x03, "compressed pubkey prefix");
     }
 
     #[test]
@@ -887,7 +602,7 @@ pub(crate) mod tests {
             ddk_contract::ContractKeyProvider::from_mnemonic(MNEMONIC, None, Network::Regtest)
                 .unwrap();
         let temp_id = [42u8; 32];
-        let expected = direct.funding_pubkey(temp_id).unwrap().serialize().to_vec();
+        let expected = direct.funding_pubkey(temp_id).unwrap().into();
         assert_eq!(wrapped.funding_pubkey(temp_id.to_vec()).unwrap(), expected);
     }
 
@@ -1000,7 +715,7 @@ pub(crate) mod tests {
     pub(crate) fn attestation_ref(outcome: &str) -> OracleAttestationRef {
         OracleAttestationRef {
             oracle_index: 0,
-            attestation: encode_msg(&attestation(outcome)),
+            attestation: attestation(outcome).into(),
         }
     }
 
@@ -1053,6 +768,118 @@ pub(crate) mod tests {
         })
     }
 
+    const NUMERIC_DIGITS: u16 = 4;
+
+    fn numeric_nonces(secp: &Secp256k1<All>) -> Vec<(Keypair, [u8; 32])> {
+        (0..NUMERIC_DIGITS as u8)
+            .map(|digit| {
+                let secret = [91 + digit; 32];
+                let key = SecretKey::from_slice(&secret).unwrap();
+                (Keypair::from_secret_key(secp, &key), secret)
+            })
+            .collect()
+    }
+
+    /// A four-digit numeric contract paying the offerer 0 at 0, rising to the
+    /// whole collateral at 15.
+    pub(crate) fn numeric_contract_info() -> ContractInfo {
+        use ddk_messages::contract_msgs::{
+            NumericOutcomeContractDescriptor, PayoutCurvePiece, PayoutFunction,
+            PayoutFunctionPiece, PayoutPoint, PolynomialPayoutCurvePiece, RoundingInterval,
+            RoundingIntervals,
+        };
+        let secp = Secp256k1::new();
+        let oracle_key = oracle_keypair(&secp);
+        let point = |event_outcome, outcome_payout| PayoutPoint {
+            event_outcome,
+            outcome_payout,
+            extra_precision: 0,
+        };
+        let oracle_event = OracleEvent {
+            oracle_nonces: numeric_nonces(&secp)
+                .iter()
+                .map(|(key, _)| XOnlyPublicKey::from_keypair(key).0)
+                .collect(),
+            event_maturity_epoch: EVENT_MATURITY_EPOCH,
+            event_descriptor: EventDescriptor::DigitDecompositionEvent(
+                ddk_messages::oracle_msgs::DigitDecompositionEventDescriptor {
+                    base: 2,
+                    is_signed: false,
+                    unit: "usd".to_string(),
+                    precision: 0,
+                    nb_digits: NUMERIC_DIGITS,
+                },
+            ),
+            event_id: EVENT_ID.to_string(),
+        };
+        ContractInfo::SingleContractInfo(SingleContractInfo {
+            total_collateral: TOTAL_COLLATERAL,
+            contract_info: ContractInfoInner {
+                contract_descriptor: ContractDescriptor::NumericOutcomeContractDescriptor(
+                    NumericOutcomeContractDescriptor {
+                        num_digits: NUMERIC_DIGITS,
+                        payout_function: PayoutFunction {
+                            payout_function_pieces: vec![PayoutFunctionPiece {
+                                end_point: point(0, Amount::ZERO),
+                                payout_curve_piece: PayoutCurvePiece::PolynomialPayoutCurvePiece(
+                                    PolynomialPayoutCurvePiece {
+                                        payout_points: vec![],
+                                    },
+                                ),
+                            }],
+                            last_endpoint: point(15, TOTAL_COLLATERAL),
+                        },
+                        rounding_intervals: RoundingIntervals {
+                            intervals: vec![RoundingInterval {
+                                begin_interval: 0,
+                                rounding_mod: 1,
+                            }],
+                        },
+                    },
+                ),
+                oracle_info: OracleInfo::Single(SingleOracleInfo {
+                    oracle_announcement: OracleAnnouncement {
+                        announcement_signature: secp.sign_schnorr_no_aux_rand(
+                            &tagged_announcement_msg(&oracle_event),
+                            &oracle_key,
+                        ),
+                        oracle_public_key: XOnlyPublicKey::from_keypair(&oracle_key).0,
+                        oracle_event,
+                    },
+                }),
+            },
+        })
+    }
+
+    pub(crate) fn numeric_attestation_ref(value: u16) -> OracleAttestationRef {
+        let secp = Secp256k1::new();
+        let oracle_key = oracle_keypair(&secp);
+        let outcomes: Vec<String> = (0..NUMERIC_DIGITS)
+            .rev()
+            .map(|bit| ((value >> bit) & 1).to_string())
+            .collect();
+        OracleAttestationRef {
+            oracle_index: 0,
+            attestation: wire::OracleAttestation::from(OracleAttestation {
+                event_id: EVENT_ID.to_string(),
+                oracle_public_key: XOnlyPublicKey::from_keypair(&oracle_key).0,
+                signatures: outcomes
+                    .iter()
+                    .zip(numeric_nonces(&secp))
+                    .map(|(digit, (_, nonce))| {
+                        ddk_dlc::secp_utils::schnorrsig_sign_with_nonce(
+                            &secp,
+                            &ddk_messages::oracle_msgs::tagged_attestation_msg(digit),
+                            &oracle_key,
+                            &nonce,
+                        )
+                    })
+                    .collect(),
+                outcomes,
+            }),
+        }
+    }
+
     fn p2wpkh_script(secp: &Secp256k1<All>, xpriv: &Xpriv, path: &DerivationPath) -> ScriptBuf {
         let public_key = xpriv
             .derive_priv(secp, path)
@@ -1079,6 +906,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// A P2WPKH coin described only by what `funding_input` requires.
+    fn p2wpkh_coin(
+        previous_transaction: Transaction,
+        input_serial_id: u64,
+    ) -> Result<wire::FundingInput, ContractError> {
+        funding_input(FundingInputParams {
+            previous_transaction: previous_transaction.into(),
+            vout: 0,
+            input_serial_id: Some(input_serial_id),
+            sequence: None,
+            max_witness_len: None,
+            redeem_script: None,
+        })
+    }
+
     /// A party built exactly as the FFI provider-object model expects: the DLC
     /// funding key comes from a ContractKeyProvider (by temp id), and a single
     /// P2WPKH funding UTXO with a fixed serial id.
@@ -1093,8 +935,11 @@ pub(crate) mod tests {
         let secp = Secp256k1::new();
         let xpriv = Xpriv::new_master(NETWORK, &[seed_byte; 64]).unwrap();
         let provider = ContractKeyProvider::from_xprv(xpriv.encode().to_vec()).unwrap();
-        let funding_pubkey =
-            PublicKey::from_slice(&provider.funding_pubkey(temp_id.to_vec()).unwrap()).unwrap();
+        let funding_pubkey = provider
+            .funding_pubkey(temp_id.to_vec())
+            .unwrap()
+            .decode()
+            .unwrap();
         let path = DerivationPath::from_str("84h/1h/0h/0/0").unwrap();
         let script = p2wpkh_script(&secp, &xpriv, &path);
         let prev = previous_transaction(Amount::from_sat(200_000), script.clone());
@@ -1125,11 +970,11 @@ pub(crate) mod tests {
 
     fn ffi_party(party: &BuiltParty) -> ContractPartyParams {
         ContractPartyParams {
-            funding_pubkey: party.rust.funding_pubkey.serialize().to_vec(),
-            funding_inputs: vec![encode_msg(&party.funding_input)],
-            payout_spk: party.script.as_bytes().to_vec(),
+            funding_pubkey: party.rust.funding_pubkey.into(),
+            funding_inputs: vec![party.funding_input.clone().into()],
+            payout_spk: party.script.clone(),
             payout_serial_id: party.rust.payout_serial_id,
-            change_spk: party.script.as_bytes().to_vec(),
+            change_spk: party.script.clone(),
             change_serial_id: party.rust.change_serial_id,
         }
     }
@@ -1157,8 +1002,8 @@ pub(crate) mod tests {
         let ffi_params = CreateOfferParams {
             chain_hash: chain_hash.to_vec(),
             temporary_contract_id: Some(OFFER_TEMP_ID.to_vec()),
-            contract_info: encode_msg(&contract_info),
-            offer_collateral_sats: 60_000,
+            contract_info: contract_info.clone().into(),
+            offer_collateral_sats: Amount::from_sat(60_000),
             party: ffi_party(&offerer),
             fund_output_serial_id: Some(500),
             fee_rate_per_vb: 2,
@@ -1168,7 +1013,7 @@ pub(crate) mod tests {
         };
         let ffi_offer = create_offer(ffi_params).unwrap();
 
-        assert_eq!(ffi_offer, encode_msg(&direct));
+        assert_eq!(ffi_offer, direct.into());
         // And the resulting offer passes validation.
         validate_offer(ffi_offer, 100, 100_000, NOW_UNIX).unwrap();
     }
@@ -1192,7 +1037,6 @@ pub(crate) mod tests {
             contract_flags: 0,
         })
         .unwrap();
-        let offer_bytes = encode_msg(&offer);
 
         // The acceptor derives its DLC funding key from the offer's temp id.
         let acceptor = build_party(22, OFFER_TEMP_ID, 200);
@@ -1215,7 +1059,7 @@ pub(crate) mod tests {
         .unwrap();
 
         let ffi = accept_offer(
-            offer_bytes,
+            offer.into(),
             AcceptOfferParams {
                 party: ffi_party(&acceptor),
                 min_timeout_interval: 100,
@@ -1228,14 +1072,12 @@ pub(crate) mod tests {
 
         // The funding PSBT carries no signatures yet, so it is deterministic
         // and must match byte-for-byte.
-        assert_eq!(ffi.funding_psbt, direct.funding_psbt.serialize());
+        assert_eq!(ffi.funding_psbt, direct.funding_psbt.into());
 
         // The full accept message is NOT byte-comparable: its CET adaptor
         // signatures use fresh nonces, so they differ between the two calls.
-        // Instead verify the FFI accept is valid, round-trippable wire bytes
-        // whose deterministic fields match the direct call.
-        let decoded: AcceptDlc = decode_msg(&ffi.accept, "accept").unwrap();
-        assert_eq!(encode_msg(&decoded), ffi.accept, "accept bytes round-trip");
+        // Instead verify its deterministic fields match the direct call.
+        let decoded = ffi.accept.decode().unwrap();
         assert_eq!(
             decoded.temporary_contract_id,
             direct.accept.temporary_contract_id
@@ -1258,12 +1100,9 @@ pub(crate) mod tests {
         let path = DerivationPath::from_str("84h/1h/0h/0/0").unwrap();
         let script = p2wpkh_script(&secp, &xpriv, &path);
         let prev = previous_transaction(Amount::from_sat(200_000), script.clone());
-        let prev_tx_bytes = bitcoin::consensus::serialize(&prev);
-        let contract_info_bytes = encode_msg(&enum_contract_info());
 
         // Build the funding input and chain hash through the FFI helpers.
-        let funding_input_bytes =
-            funding_input(prev_tx_bytes, 0, Some(100), 0xffff_ffff, 108, Vec::new()).unwrap();
+        let coin = p2wpkh_coin(prev, 100).unwrap();
         let chain_hash = chain_hash_from_network("testnet".to_string()).unwrap();
         assert_eq!(chain_hash.len(), 32);
 
@@ -1272,19 +1111,18 @@ pub(crate) mod tests {
             ContractKeyProvider::from_mnemonic(MNEMONIC.to_string(), None, "testnet".to_string())
                 .unwrap();
         let funding_pubkey = keys.funding_pubkey(vec![0x5c; 32]).unwrap();
-        let script_bytes = script.as_bytes().to_vec();
 
         let params = CreateOfferParams {
             chain_hash,
             temporary_contract_id: Some(vec![0x5c; 32]),
-            contract_info: contract_info_bytes,
-            offer_collateral_sats: 60_000,
+            contract_info: enum_contract_info().into(),
+            offer_collateral_sats: Amount::from_sat(60_000),
             party: ContractPartyParams {
                 funding_pubkey,
-                funding_inputs: vec![funding_input_bytes],
-                payout_spk: script_bytes.clone(),
+                funding_inputs: vec![coin],
+                payout_spk: script.clone(),
                 payout_serial_id: Some(1),
-                change_spk: script_bytes,
+                change_spk: script,
                 change_serial_id: Some(2),
             },
             fund_output_serial_id: Some(3),
@@ -1310,7 +1148,7 @@ pub(crate) mod tests {
         // Standalone validation API: the same checks the lifecycle runs
         // internally, callable on stored/received messages at any time.
         validate_accept(contract.offer.clone(), contract.accept.clone()).unwrap();
-        validate_sign(
+        let verified = verify_contract(
             contract.offer.clone(),
             contract.accept.clone(),
             contract.sign.clone(),
@@ -1318,16 +1156,18 @@ pub(crate) mod tests {
         .unwrap();
         let contract_id =
             compute_contract_id(contract.offer.clone(), contract.accept.clone()).unwrap();
-        assert_eq!(contract_id.len(), 32);
-        // A message that is not a valid SignDlc for these two is rejected.
-        assert!(validate_sign(
-            contract.offer.clone(),
-            contract.accept.clone(),
-            contract.accept.clone()
-        )
-        .is_err());
-
-        let signed_tx_bytes = finalize_sign(
+        assert_eq!(verified.contract_id, contract_id);
+        assert_eq!(
+            contract.sign.decode().unwrap().contract_id.to_vec(),
+            contract_id
+        );
+        let fund = verified.transactions;
+        let unsigned = fund.fund.decode().unwrap();
+        assert_eq!(fund.fund_txid, unsigned.compute_txid().into());
+        let output = &unsigned.output[fund.fund_vout as usize];
+        assert_eq!(output.value, fund.fund_value);
+        assert_eq!(output.script_pubkey, fund.funding_witness_script.to_p2wsh());
+        let signed_tx = finalize_sign(
             contract.offer,
             contract.accept,
             contract.sign,
@@ -1335,7 +1175,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let signed_tx: Transaction = bitcoin::consensus::deserialize(&signed_tx_bytes).unwrap();
+        assert_eq!(fund.fund_txid, signed_tx.compute_txid().into());
         assert_eq!(
             signed_tx.input.len(),
             1,
@@ -1352,7 +1192,7 @@ pub(crate) mod tests {
     /// key provider and its own temporary contract id come with it, which is
     /// what signing and settlement need.
     pub(crate) struct SingleFundedOffer {
-        pub offer: Vec<u8>,
+        pub offer: OfferMessage,
         pub accept_params: AcceptOfferParams,
         /// Signs the offerer's one wallet input (serial id 100, index 0).
         pub offerer_descriptor: String,
@@ -1362,6 +1202,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn single_funded_offer() -> SingleFundedOffer {
+        single_funded_offer_of(enum_contract_info())
+    }
+
+    pub(crate) fn single_funded_offer_of(contract_info: ContractInfo) -> SingleFundedOffer {
         let secp = Secp256k1::new();
         let path = DerivationPath::from_str("84h/1h/0h/0/0").unwrap();
 
@@ -1370,15 +1214,7 @@ pub(crate) mod tests {
         let offerer_script = p2wpkh_script(&secp, &offerer_master, &path);
         let offerer_descriptor = format!("wpkh({offerer_master}/84h/1h/0h/0/*)");
         let prev = previous_transaction(Amount::from_sat(200_000), offerer_script.clone());
-        let funding = funding_input(
-            bitcoin::consensus::serialize(&prev),
-            0,
-            Some(100),
-            0xffff_ffff,
-            108,
-            Vec::new(),
-        )
-        .unwrap();
+        let funding = p2wpkh_coin(prev, 100).unwrap();
 
         // DLC funding keys (distinct from the wallet keys) from each party.
         let offerer_keys =
@@ -1390,22 +1226,20 @@ pub(crate) mod tests {
         let acceptor_keys =
             ContractKeyProvider::from_xprv(acceptor_master.encode().to_vec()).unwrap();
         let acceptor_funding_pubkey = acceptor_keys.funding_pubkey(offer_temp_id.clone()).unwrap();
-        let acceptor_script = p2wpkh_script(&secp, &acceptor_master, &path)
-            .as_bytes()
-            .to_vec();
+        let acceptor_script = p2wpkh_script(&secp, &acceptor_master, &path);
 
         // Offer: single-funded, the offerer contributes all 100 000 sats.
         let offer = create_offer(CreateOfferParams {
             chain_hash: chain_hash_from_network("regtest".to_string()).unwrap(),
             temporary_contract_id: Some(offer_temp_id.clone()),
-            contract_info: encode_msg(&enum_contract_info()),
-            offer_collateral_sats: 100_000,
+            contract_info: contract_info.into(),
+            offer_collateral_sats: Amount::from_sat(100_000),
             party: ContractPartyParams {
                 funding_pubkey: offerer_funding_pubkey,
                 funding_inputs: vec![funding],
-                payout_spk: offerer_script.as_bytes().to_vec(),
+                payout_spk: offerer_script.clone(),
                 payout_serial_id: Some(1),
-                change_spk: offerer_script.as_bytes().to_vec(),
+                change_spk: offerer_script.clone(),
                 change_serial_id: Some(2),
             },
             fund_output_serial_id: Some(3),
@@ -1445,20 +1279,20 @@ pub(crate) mod tests {
     /// shadow the glob-imported originals in this module and can be imported
     /// by the other test modules.
     pub(crate) fn sign_accept(
-        offer: Vec<u8>,
-        accept: Vec<u8>,
+        offer: OfferMessage,
+        accept: AcceptMessage,
         signers: Arc<Signers>,
     ) -> Result<SignResult, ContractError> {
         futures::executor::block_on(super::sign_accept(offer, accept, signers))
     }
 
     pub(crate) fn finalize_sign(
-        offer: Vec<u8>,
-        accept: Vec<u8>,
-        sign: Vec<u8>,
+        offer: OfferMessage,
+        accept: AcceptMessage,
+        sign: SignMessage,
         signers: Arc<Signers>,
-    ) -> Result<Vec<u8>, ContractError> {
-        futures::executor::block_on(super::finalize_sign(offer, accept, sign, signers))
+    ) -> Result<Transaction, ContractError> {
+        futures::executor::block_on(super::finalize_sign(offer, accept, sign, signers))?.decode()
     }
 
     /// A party's signers: its contract keys and, if it funds anything, the
@@ -1476,27 +1310,40 @@ pub(crate) mod tests {
         }
     }
 
-    /// The offerer's funding PSBT with its one wallet input signed, as a
-    /// wallet signing outside the lifecycle calls would produce it.
-    pub(crate) fn offerer_signed_funding_psbt(
-        offer: &[u8],
-        accept: &[u8],
-        descriptor: &str,
-    ) -> Vec<u8> {
+    /// `psbt` with every input `descriptor` controls signed, as a wallet
+    /// outside the lifecycle calls would return it.
+    pub(crate) fn wallet_signed(psbt: wire::Psbt, descriptor: &str) -> wire::Psbt {
         futures::executor::block_on(
             crate::signer::DescriptorWallet::new(descriptor.to_string(), 1000)
                 .unwrap()
-                .sign_funding_psbt(create_funding_psbt(offer.to_vec(), accept.to_vec()).unwrap()),
+                .sign_funding_psbt(psbt),
         )
         .unwrap()
+    }
+
+    pub(crate) fn settled_cet(
+        offer: OfferMessage,
+        accept: AcceptMessage,
+        sign: SignMessage,
+        attestations: Vec<OracleAttestationRef>,
+    ) -> Result<Transaction, ContractError> {
+        crate::settlement::settle_cet(offer, accept, sign, attestations)?.decode()
+    }
+
+    pub(crate) fn settled_refund(
+        offer: OfferMessage,
+        accept: AcceptMessage,
+        sign: SignMessage,
+    ) -> Result<Transaction, ContractError> {
+        crate::settlement::settle_refund(offer, accept, sign)?.decode()
     }
 
     /// A funded single-funded contract: the three wire messages, which are all
     /// settlement needs, plus the acceptor's provider for finalizing.
     struct FundedContract {
-        offer: Vec<u8>,
-        accept: Vec<u8>,
-        sign: Vec<u8>,
+        offer: OfferMessage,
+        accept: AcceptMessage,
+        sign: SignMessage,
         acceptor_keys: Arc<ContractKeyProvider>,
     }
 
@@ -1554,15 +1401,7 @@ pub(crate) mod tests {
         let offerer_script = p2wpkh_script(&secp, &offerer_master, &path);
         let offerer_descriptor = format!("wpkh({offerer_master}/84h/1h/0h/0/*)");
         let prev = previous_transaction(Amount::from_sat(200_000), offerer_script.clone());
-        let funding = funding_input(
-            bitcoin::consensus::serialize(&prev),
-            0,
-            Some(100),
-            0xffff_ffff,
-            108,
-            Vec::new(),
-        )
-        .unwrap();
+        let funding = p2wpkh_coin(prev, 100).unwrap();
         let offerer_keys =
             ContractKeyProvider::from_xprv(offerer_master.encode().to_vec()).unwrap();
         let offer_temp_id = vec![0x5c; 32];
@@ -1570,9 +1409,7 @@ pub(crate) mod tests {
         let acceptor_master = Xpriv::new_master(NETWORK, &[4u8; 64]).unwrap();
         let acceptor_keys =
             ContractKeyProvider::from_xprv(acceptor_master.encode().to_vec()).unwrap();
-        let acceptor_script = p2wpkh_script(&secp, &acceptor_master, &path)
-            .as_bytes()
-            .to_vec();
+        let acceptor_script = p2wpkh_script(&secp, &acceptor_master, &path);
 
         // Both parties' keys as the old release would have derived them. The
         // provider selects the scheme from the published key, so nothing has
@@ -1588,7 +1425,7 @@ pub(crate) mod tests {
         let offerer_secret = legacy_key(&offerer_keys, &offer_temp_id);
         let acceptor_secret = legacy_key(&acceptor_keys, &offer_temp_id);
         assert_ne!(
-            offerer_secret.public_key(&secp).serialize().to_vec(),
+            wire::PublicKey::from(offerer_secret.public_key(&secp)),
             offerer_keys.funding_pubkey(offer_temp_id.clone()).unwrap(),
             "the fixture is only meaningful while V0 and V1 disagree"
         );
@@ -1596,14 +1433,14 @@ pub(crate) mod tests {
         let offer = create_offer(CreateOfferParams {
             chain_hash: chain_hash_from_network("regtest".to_string()).unwrap(),
             temporary_contract_id: Some(offer_temp_id.clone()),
-            contract_info: encode_msg(&enum_contract_info()),
-            offer_collateral_sats: 100_000,
+            contract_info: enum_contract_info().into(),
+            offer_collateral_sats: Amount::from_sat(100_000),
             party: ContractPartyParams {
-                funding_pubkey: offerer_secret.public_key(&secp).serialize().to_vec(),
+                funding_pubkey: offerer_secret.public_key(&secp).into(),
                 funding_inputs: vec![funding],
-                payout_spk: offerer_script.as_bytes().to_vec(),
+                payout_spk: offerer_script.clone(),
                 payout_serial_id: Some(1),
-                change_spk: offerer_script.as_bytes().to_vec(),
+                change_spk: offerer_script.clone(),
                 change_serial_id: Some(2),
             },
             fund_output_serial_id: Some(3),
@@ -1616,28 +1453,26 @@ pub(crate) mod tests {
 
         // Build the historical accept directly with DDK to keep the old-key
         // fixture independent of the provider-based signing implementation.
-        let decoded_offer: OfferDlc = decode_msg(&offer, "offer").unwrap();
-        let accept = encode_msg(
-            &ddk_contract::accept_offer(
-                &decoded_offer,
-                RustAcceptOfferParams {
-                    party: RustPartyParams {
-                        funding_pubkey: acceptor_secret.public_key(&secp),
-                        funding_inputs: vec![],
-                        payout_spk: ScriptBuf::from_bytes(acceptor_script.clone()),
-                        payout_serial_id: Some(4),
-                        change_spk: ScriptBuf::from_bytes(acceptor_script),
-                        change_serial_id: Some(5),
-                    },
-                    min_timeout_interval: 100,
-                    max_timeout_interval: 100_000,
-                    now_unix: NOW_UNIX,
+        let accept: AcceptMessage = ddk_contract::accept_offer(
+            &offer.decode().unwrap(),
+            RustAcceptOfferParams {
+                party: RustPartyParams {
+                    funding_pubkey: acceptor_secret.public_key(&secp),
+                    funding_inputs: vec![],
+                    payout_spk: acceptor_script.clone(),
+                    payout_serial_id: Some(4),
+                    change_spk: acceptor_script,
+                    change_serial_id: Some(5),
                 },
-                &acceptor_secret,
-            )
-            .unwrap()
-            .accept,
-        );
+                min_timeout_interval: 100,
+                max_timeout_interval: 100_000,
+                now_unix: NOW_UNIX,
+            },
+            &acceptor_secret,
+        )
+        .unwrap()
+        .accept
+        .into();
 
         // The three paths that sign an existing contract, each given only the
         // restored provider and no derivation metadata on the signing calls.
@@ -1649,17 +1484,15 @@ pub(crate) mod tests {
         .unwrap()
         .sign;
 
-        let cet = contract_cet_transaction(
+        let cet = settled_cet(
             offer.clone(),
             accept.clone(),
             sign.clone(),
             vec![attestation_ref("up")],
         )
         .unwrap();
-        let refund = contract_refund_transaction(offer, accept, sign).unwrap();
+        let refund = settled_refund(offer, accept, sign).unwrap();
 
-        let cet: Transaction = bitcoin::consensus::deserialize(&cet).unwrap();
-        let refund: Transaction = bitcoin::consensus::deserialize(&refund).unwrap();
         assert!(
             !cet.input[0].witness.is_empty(),
             "the CET's 2-of-2 witness is complete"
@@ -1680,14 +1513,14 @@ pub(crate) mod tests {
     fn settlement_builds_the_matching_cet() {
         let contract = single_funded_contract();
 
-        let up = contract_cet_transaction(
+        let up = settled_cet(
             contract.offer.clone(),
             contract.accept.clone(),
             contract.sign.clone(),
             vec![attestation_ref("up")],
         )
         .unwrap();
-        let cet: Transaction = bitcoin::consensus::deserialize(&up).unwrap();
+        let cet = up.clone();
 
         assert_eq!(cet.input.len(), 1, "spends the 2-of-2 funding output");
         assert!(
@@ -1701,7 +1534,7 @@ pub(crate) mod tests {
         );
 
         // The other outcome is a different CET.
-        let down = contract_cet_transaction(
+        let down = settled_cet(
             contract.offer.clone(),
             contract.accept.clone(),
             contract.sign.clone(),
@@ -1717,7 +1550,7 @@ pub(crate) mod tests {
     fn settlement_rejects_unusable_attestations() {
         let contract = single_funded_contract();
 
-        let unknown_outcome = contract_cet_transaction(
+        let unknown_outcome = settled_cet(
             contract.offer.clone(),
             contract.accept.clone(),
             contract.sign.clone(),
@@ -1734,13 +1567,13 @@ pub(crate) mod tests {
         let impostor = Keypair::from_secret_key(&secp, &SecretKey::from_slice(&[77; 32]).unwrap());
         let mut forged = attestation("up");
         forged.oracle_public_key = XOnlyPublicKey::from_keypair(&impostor).0;
-        let result = contract_cet_transaction(
+        let result = settled_cet(
             contract.offer.clone(),
             contract.accept.clone(),
             contract.sign.clone(),
             vec![OracleAttestationRef {
                 oracle_index: 0,
-                attestation: encode_msg(&forged),
+                attestation: forged.into(),
             }],
         );
         assert!(matches!(
@@ -1749,13 +1582,13 @@ pub(crate) mod tests {
         ));
 
         // An out-of-range oracle index is reported the same way.
-        let bad_index = contract_cet_transaction(
+        let bad_index = settled_cet(
             contract.offer.clone(),
             contract.accept.clone(),
             contract.sign.clone(),
             vec![OracleAttestationRef {
                 oracle_index: 3,
-                attestation: encode_msg(&attestation("up")),
+                attestation: attestation("up").into(),
             }],
         );
         assert!(matches!(
@@ -1769,13 +1602,12 @@ pub(crate) mod tests {
     fn settlement_builds_the_refund() {
         let contract = single_funded_contract();
 
-        let refund = contract_refund_transaction(
+        let refund = settled_refund(
             contract.offer.clone(),
             contract.accept.clone(),
             contract.sign.clone(),
         )
         .unwrap();
-        let refund: Transaction = bitcoin::consensus::deserialize(&refund).unwrap();
         assert_eq!(refund.input.len(), 1);
         assert!(!refund.input[0].witness.is_empty());
         assert_eq!(
@@ -1800,15 +1632,13 @@ pub(crate) mod tests {
         }
         println!(
             "CONTRACT_INFO_HEX = {}",
-            hex(&encode_msg(&enum_contract_info()))
+            hex(&enum_contract_info().encode())
         );
         // 60 000 sats: what a contract spliced out of the 100 000 sat one above
         // is worth, used by the ddk-ts splice round-trip test.
         println!(
             "CONTRACT_INFO_60K_HEX = {}",
-            hex(&encode_msg(&enum_contract_info_with(Amount::from_sat(
-                60_000
-            ))))
+            hex(&enum_contract_info_with(Amount::from_sat(60_000)).encode())
         );
         // "sideways" is signed by the right oracle with the right nonce but is
         // not an outcome any of these contracts has, which is what selects the
@@ -1817,7 +1647,7 @@ pub(crate) mod tests {
             println!(
                 "ATTESTATION_{}_HEX = {}",
                 outcome.to_uppercase(),
-                hex(&encode_msg(&attestation(outcome)))
+                hex(&attestation(outcome).encode())
             );
         }
     }
@@ -1825,9 +1655,9 @@ pub(crate) mod tests {
     #[test]
     fn contract_info_payouts_enum_table() {
         // The fixture is a two-outcome ("up"/"down") enum with 100k collateral.
-        let payouts = contract_info_payouts(encode_msg(&enum_contract_info())).unwrap();
+        let payouts = contract_info_payouts(enum_contract_info().into()).unwrap();
         assert!(payouts.is_enum);
-        assert_eq!(payouts.total_collateral_sats, 100_000);
+        assert_eq!(payouts.total_collateral_sats, Amount::from_sat(100_000));
         assert_eq!(payouts.rows.len(), 2);
 
         let up = payouts
@@ -1835,8 +1665,8 @@ pub(crate) mod tests {
             .iter()
             .find(|row| row.outcome.as_deref() == Some("up"))
             .unwrap();
-        assert_eq!(up.offer_payout_sats, 100_000);
-        assert_eq!(up.accept_payout_sats, 0);
+        assert_eq!(up.offer_payout_sats, Amount::from_sat(100_000));
+        assert_eq!(up.accept_payout_sats, Amount::from_sat(0));
         assert!(up.range_start.is_none());
 
         let down = payouts
@@ -1844,16 +1674,16 @@ pub(crate) mod tests {
             .iter()
             .find(|row| row.outcome.as_deref() == Some("down"))
             .unwrap();
-        assert_eq!(down.offer_payout_sats, 0);
-        assert_eq!(down.accept_payout_sats, 100_000);
+        assert_eq!(down.offer_payout_sats, Amount::from_sat(0));
+        assert_eq!(down.accept_payout_sats, Amount::from_sat(100_000));
     }
 
     /// A contract A and the offer of a contract B that splices A: B's only
     /// funding input spends A's 2-of-2 output. Both parties are the same wallets
     /// as in A, with new temporary ids.
     pub(crate) struct SpliceFixture {
-        pub offer_b: Vec<u8>,
-        pub accept_b: Vec<u8>,
+        pub offer_b: OfferMessage,
+        pub accept_b: AcceptMessage,
         /// What the acceptor accepted B with.
         pub accept_params_b: AcceptOfferParams,
         pub offerer_keys: Arc<ContractKeyProvider>,
@@ -1875,8 +1705,8 @@ pub(crate) mod tests {
         let offer_a = create_offer(CreateOfferParams {
             chain_hash: chain_hash_from_network("regtest".to_string()).unwrap(),
             temporary_contract_id: Some(temp_id_a.clone()),
-            contract_info: encode_msg(&enum_contract_info()),
-            offer_collateral_sats: 50_000, // accepter contributes the other 50k
+            contract_info: enum_contract_info().into(),
+            offer_collateral_sats: Amount::from_sat(50_000), // accepter contributes the other 50k
             party: ffi_party(&offerer_a),
             fund_output_serial_id: Some(3),
             fee_rate_per_vb: 2,
@@ -1928,14 +1758,14 @@ pub(crate) mod tests {
         let offer_b = create_offer(CreateOfferParams {
             chain_hash: chain_hash_from_network("regtest".to_string()).unwrap(),
             temporary_contract_id: Some(temp_id_b.clone()),
-            contract_info: encode_msg(&enum_contract_info_with(Amount::from_sat(collateral_b))),
-            offer_collateral_sats: collateral_b,
+            contract_info: enum_contract_info_with(Amount::from_sat(collateral_b)).into(),
+            offer_collateral_sats: Amount::from_sat(collateral_b),
             party: ContractPartyParams {
-                funding_pubkey: offerer_b.rust.funding_pubkey.serialize().to_vec(),
+                funding_pubkey: offerer_b.rust.funding_pubkey.into(),
                 funding_inputs: vec![splice_input],
-                payout_spk: offerer_b.script.as_bytes().to_vec(),
+                payout_spk: offerer_b.script.clone(),
                 payout_serial_id: Some(1),
-                change_spk: offerer_b.script.as_bytes().to_vec(),
+                change_spk: offerer_b.script.clone(),
                 change_serial_id: Some(2),
             },
             fund_output_serial_id: Some(3),
@@ -1947,11 +1777,11 @@ pub(crate) mod tests {
         .unwrap();
         let accept_params_b = AcceptOfferParams {
             party: ContractPartyParams {
-                funding_pubkey: acceptor_b.rust.funding_pubkey.serialize().to_vec(),
+                funding_pubkey: acceptor_b.rust.funding_pubkey.into(),
                 funding_inputs: vec![],
-                payout_spk: acceptor_b.script.as_bytes().to_vec(),
+                payout_spk: acceptor_b.script.clone(),
                 payout_serial_id: Some(4),
-                change_spk: acceptor_b.script.as_bytes().to_vec(),
+                change_spk: acceptor_b.script.clone(),
                 change_serial_id: Some(5),
             },
             min_timeout_interval: 100,
@@ -2000,7 +1830,7 @@ pub(crate) mod tests {
         .sign;
 
         // Accepter completes the other half -> fully-signed funding transaction.
-        let tx_bytes = finalize_sign(
+        let tx = finalize_sign(
             splice.offer_b,
             splice.accept_b,
             sign,
@@ -2008,7 +1838,6 @@ pub(crate) mod tests {
         )
         .unwrap();
 
-        let tx: Transaction = bitcoin::consensus::deserialize(&tx_bytes).unwrap();
         assert_eq!(tx.input.len(), 1, "the single splice funding input");
         assert!(
             !tx.input[0].witness.is_empty(),
@@ -2039,7 +1868,7 @@ pub(crate) mod tests {
             )
         };
         let signed = sign_with(provider(11)).unwrap();
-        validate_sign(splice.offer_b.clone(), splice.accept_b.clone(), signed.sign).unwrap();
+        verify_contract(splice.offer_b.clone(), splice.accept_b.clone(), signed.sign).unwrap();
         assert!(matches!(
             sign_with(provider(99)),
             Err(ContractError::Key { .. })
@@ -2063,34 +1892,37 @@ pub(crate) mod tests {
 
     #[test]
     fn a_pre_rc4_contract_rebuilds_only_from_its_signed_messages() {
+        fn read<T: lightning::util::ser::Readable>(name: &str) -> T {
+            T::read(&mut lightning::io::Cursor::new(pre_rc4_fixture(name))).unwrap()
+        }
+        let txid = |txid: &wire::Txid| txid.decode().unwrap();
         let (offer, accept, sign) = (
-            pre_rc4_fixture("offer"),
-            pre_rc4_fixture("accept"),
-            pre_rc4_fixture("sign"),
+            OfferMessage::from(read::<OfferDlc>("offer")),
+            AcceptMessage::from(read::<AcceptDlc>("accept")),
+            SignMessage::from(read::<SignDlc>("sign")),
         );
         let funding: bitcoin::Transaction =
             bitcoin::consensus::deserialize(&pre_rc4_fixture("funding_transaction")).unwrap();
-        let fund_txid = |transactions: &crate::DlcTransactions| {
-            bitcoin::consensus::deserialize::<bitcoin::Transaction>(&transactions.fund.raw_bytes)
-                .unwrap()
-                .compute_txid()
-        };
-
         // Under the current rule the funding transaction differs, so settling
         // from the unsigned messages alone would sign the wrong transactions.
-        let current = dlc_transactions_from_messages(offer.clone(), accept.clone()).unwrap();
-        assert_ne!(fund_txid(&current), funding.compute_txid());
+        let current = contract_transactions(offer.clone(), accept.clone(), None).unwrap();
+        assert_ne!(txid(&current.fund_txid), funding.compute_txid());
 
         let signed =
-            dlc_transactions_from_signed_messages(offer.clone(), accept.clone(), sign.clone())
-                .unwrap();
-        assert_eq!(fund_txid(&signed), funding.compute_txid());
+            contract_transactions(offer.clone(), accept.clone(), Some(sign.clone())).unwrap();
+        assert_eq!(txid(&signed.fund_txid), funding.compute_txid());
 
-        let input: FundingInput = decode_msg(
-            &create_dlc_splice_input(offer, accept, sign, Party::Offer, Some(900)).unwrap(),
-            "splice input",
-        )
-        .unwrap();
+        // It verifies and finalizes too: the rule comes from the sign message.
+        let verified = verify_contract(offer.clone(), accept.clone(), sign.clone()).unwrap();
+        assert_eq!(
+            txid(&verified.transactions.fund_txid),
+            funding.compute_txid()
+        );
+
+        let input = create_dlc_splice_input(offer, accept, sign, Party::Offer, Some(900))
+            .unwrap()
+            .decode()
+            .unwrap();
         let prev_tx: bitcoin::Transaction =
             bitcoin::consensus::deserialize(&input.prev_tx).unwrap();
         assert_eq!(prev_tx.compute_txid(), funding.compute_txid());

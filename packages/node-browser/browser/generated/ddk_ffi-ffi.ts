@@ -354,18 +354,38 @@ const DEFINITIONS = {
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
+    uniffi_ddk_ffi_fn_func_accept_request: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
+    },
+    uniffi_ddk_ffi_fn_func_build_dlc_transactions: {
+      args: [FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
+    },
+    uniffi_ddk_ffi_fn_func_cet_adaptor_points: {
+      args: [FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
+    },
     uniffi_ddk_ffi_fn_func_chain_hash_from_network: {
       args: [FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_complete_accept_offer: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
+    uniffi_ddk_ffi_fn_func_complete_accept: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_complete_sign_accept: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
+    uniffi_ddk_ffi_fn_func_complete_finalize: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
+    },
+    uniffi_ddk_ffi_fn_func_complete_sign: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
@@ -374,17 +394,12 @@ const DEFINITIONS = {
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_contract_cet_transaction: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
     uniffi_ddk_ffi_fn_func_contract_info_payouts: {
       args: [FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_contract_refund_transaction: {
+    uniffi_ddk_ffi_fn_func_contract_transactions: {
       args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
@@ -394,88 +409,8 @@ const DEFINITIONS = {
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_create_cet: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt32,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_cet_adaptor_points_from_oracle_info: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_cet_adaptor_sigs_from_oracle_info: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-        FfiType.RustBuffer,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_cet_adaptor_sigs_from_points: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.UInt64],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_cets: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt64,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
     uniffi_ddk_ffi_fn_func_create_dlc_splice_input: {
       args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_dlc_transactions: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt32,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt8,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_dlc_transactions_with_fee_rule: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt32,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt8,
-        FfiType.RustBuffer,
-      ],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
@@ -489,87 +424,18 @@ const DEFINITIONS = {
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_create_fund_tx_locking_script: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_funding_psbt: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
     uniffi_ddk_ffi_fn_func_create_offer: {
       args: [FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_create_refund_transaction: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-        FfiType.UInt64,
-        FfiType.UInt32,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_spliced_dlc_transactions: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt32,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt8,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_spliced_dlc_transactions_with_fee_rule: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt32,
-        FfiType.UInt32,
-        FfiType.UInt64,
-        FfiType.UInt8,
-        FfiType.RustBuffer,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_create_xpriv_from_parent_path: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_dlc_input_max_witness_len: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_dlc_transactions_from_messages: {
+    uniffi_ddk_ffi_fn_func_decrypt_adaptor_signature: {
       args: [FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_dlc_transactions_from_signed_messages: {
+    uniffi_ddk_ffi_fn_func_finalize_request: {
       args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_extract_ecdsa_signature_from_oracle_signatures: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
@@ -578,31 +444,14 @@ const DEFINITIONS = {
       ret: FfiType.Handle,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_fn_func_finalize_sign_with_signatures: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
     uniffi_ddk_ffi_fn_func_funding_input: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt16,
-        FfiType.RustBuffer,
-      ],
+      args: [FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
     uniffi_ddk_ffi_fn_func_get_pubkey_from_extkey: {
       args: [FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_get_total_input_vsize: {
-      args: [FfiType.RustBuffer],
-      ret: FfiType.UInt32,
       hasRustCallStatus: true,
     },
     uniffi_ddk_ffi_fn_func_get_xpub_from_xpriv: {
@@ -615,18 +464,13 @@ const DEFINITIONS = {
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_prepare_accept_offer: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
+    uniffi_ddk_ffi_fn_func_settle_cet: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_prepare_finalize_sign: {
+    uniffi_ddk_ffi_fn_func_settle_refund: {
       args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_func_prepare_sign_accept: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
@@ -634,6 +478,21 @@ const DEFINITIONS = {
       args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.Handle],
       ret: FfiType.Handle,
       hasRustCallStatus: false,
+    },
+    uniffi_ddk_ffi_fn_func_sign_cet_adaptors: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
+    },
+    uniffi_ddk_ffi_fn_func_sign_contract: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
+    },
+    uniffi_ddk_ffi_fn_func_sign_request: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
+      hasRustCallStatus: true,
     },
     uniffi_ddk_ffi_fn_func_spliced_contract_ids: {
       args: [FfiType.RustBuffer],
@@ -650,22 +509,14 @@ const DEFINITIONS = {
       ret: FfiType.Void,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_validate_sign: {
+    uniffi_ddk_ffi_fn_func_verify_cet_adaptors: {
       args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
       ret: FfiType.Void,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_func_verify_cet_adaptor_sigs_from_oracle_info: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-        FfiType.RustBuffer,
-      ],
-      ret: FfiType.Int8,
+    uniffi_ddk_ffi_fn_func_verify_contract: {
+      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
+      ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
     uniffi_ddk_ffi_fn_func_version: {
@@ -673,94 +524,9 @@ const DEFINITIONS = {
       ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
-    uniffi_ddk_ffi_fn_method_adaptorsignature_verify_from_oracle_info: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-        FfiType.RustBuffer,
-      ],
-      ret: FfiType.Int8,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_partyparams_change_output_and_fees: {
-      args: [FfiType.RustBuffer, FfiType.UInt64],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_add_signature: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.UInt32],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_cet_adaptor_signature_from_oracle_info: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-        FfiType.RustBuffer,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_cet_adaptor_signature_inputs: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.UInt64, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_cet_sighash: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.UInt64],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_raw_funding_input_signature: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.UInt32, FfiType.UInt64],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_sign_cet: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt64,
-      ],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_sign_fund_input: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.UInt32, FfiType.UInt64],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_sign_multi_sig_input: {
-      args: [FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer, FfiType.RustBuffer],
-      ret: FfiType.RustBuffer,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_transaction_verify_fund_signature: {
-      args: [
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.RustBuffer,
-        FfiType.UInt32,
-        FfiType.UInt64,
-      ],
-      ret: FfiType.Int8,
-      hasRustCallStatus: true,
-    },
-    uniffi_ddk_ffi_fn_method_txoutput_is_dust: {
+    uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display: {
       args: [FfiType.RustBuffer],
-      ret: FfiType.Int8,
+      ret: FfiType.RustBuffer,
       hasRustCallStatus: true,
     },
     uniffi_ddk_ffi_fn_constructor_contractkeyprovider_from_descriptor: {
@@ -863,17 +629,37 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
+    uniffi_ddk_ffi_checksum_func_accept_request: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_ddk_ffi_checksum_func_build_dlc_transactions: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_ddk_ffi_checksum_func_cet_adaptor_points: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
     uniffi_ddk_ffi_checksum_func_chain_hash_from_network: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_complete_accept_offer: {
+    uniffi_ddk_ffi_checksum_func_complete_accept: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_complete_sign_accept: {
+    uniffi_ddk_ffi_checksum_func_complete_finalize: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_ddk_ffi_checksum_func_complete_sign: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -883,17 +669,12 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_contract_cet_transaction: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
     uniffi_ddk_ffi_checksum_func_contract_info_payouts: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_contract_refund_transaction: {
+    uniffi_ddk_ffi_checksum_func_contract_transactions: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -903,42 +684,7 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_create_cet: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_cet_adaptor_points_from_oracle_info: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_oracle_info: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_points: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_cets: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
     uniffi_ddk_ffi_checksum_func_create_dlc_splice_input: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_dlc_transactions: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_dlc_transactions_with_fee_rule: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -953,67 +699,22 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_create_fund_tx_locking_script: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_funding_psbt: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
     uniffi_ddk_ffi_checksum_func_create_offer: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_create_refund_transaction: {
+    uniffi_ddk_ffi_checksum_func_decrypt_adaptor_signature: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions_with_fee_rule: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_create_xpriv_from_parent_path: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_dlc_input_max_witness_len: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_dlc_transactions_from_messages: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_dlc_transactions_from_signed_messages: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_extract_ecdsa_signature_from_oracle_signatures: {
+    uniffi_ddk_ffi_checksum_func_finalize_request: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
     uniffi_ddk_ffi_checksum_func_finalize_sign: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_finalize_sign_with_signatures: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -1028,11 +729,6 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_get_total_input_vsize: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
     uniffi_ddk_ffi_checksum_func_get_xpub_from_xpriv: {
       args: [],
       ret: FfiType.UInt16,
@@ -1043,22 +739,32 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_prepare_accept_offer: {
+    uniffi_ddk_ffi_checksum_func_settle_cet: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_prepare_finalize_sign: {
-      args: [],
-      ret: FfiType.UInt16,
-      hasRustCallStatus: false,
-    },
-    uniffi_ddk_ffi_checksum_func_prepare_sign_accept: {
+    uniffi_ddk_ffi_checksum_func_settle_refund: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
     uniffi_ddk_ffi_checksum_func_sign_accept: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_ddk_ffi_checksum_func_sign_cet_adaptors: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_ddk_ffi_checksum_func_sign_contract: {
+      args: [],
+      ret: FfiType.UInt16,
+      hasRustCallStatus: false,
+    },
+    uniffi_ddk_ffi_checksum_func_sign_request: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -1078,12 +784,12 @@ const DEFINITIONS = {
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_validate_sign: {
+    uniffi_ddk_ffi_checksum_func_verify_cet_adaptors: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
     },
-    uniffi_ddk_ffi_checksum_func_verify_cet_adaptor_sigs_from_oracle_info: {
+    uniffi_ddk_ffi_checksum_func_verify_contract: {
       args: [],
       ret: FfiType.UInt16,
       hasRustCallStatus: false,
@@ -1405,15 +1111,33 @@ interface NativeModuleInterface {
     signers: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_chain_hash_from_network(network: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array
-  uniffi_ddk_ffi_fn_func_complete_accept_offer(
-    context: Uint8Array,
-    signatures: Uint8Array,
+  uniffi_ddk_ffi_fn_func_accept_request(
+    offer: Uint8Array,
+    party: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_complete_sign_accept(
-    context: Uint8Array,
+  uniffi_ddk_ffi_fn_func_build_dlc_transactions(params: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array
+  uniffi_ddk_ffi_fn_func_cet_adaptor_points(offer: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array
+  uniffi_ddk_ffi_fn_func_chain_hash_from_network(network: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array
+  uniffi_ddk_ffi_fn_func_complete_accept(
+    offer: Uint8Array,
+    party: Uint8Array,
     signatures: Uint8Array,
+    fundingPsbt: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): Uint8Array
+  uniffi_ddk_ffi_fn_func_complete_finalize(
+    offer: Uint8Array,
+    accept: Uint8Array,
+    sign: Uint8Array,
+    fundingPsbt: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): Uint8Array
+  uniffi_ddk_ffi_fn_func_complete_sign(
+    offer: Uint8Array,
+    accept: Uint8Array,
+    signatures: Uint8Array,
+    fundingPsbt: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
   uniffi_ddk_ffi_fn_func_compute_contract_id(
@@ -1421,18 +1145,11 @@ interface NativeModuleInterface {
     accept: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_contract_cet_transaction(
-    offer: Uint8Array,
-    accept: Uint8Array,
-    sign: Uint8Array,
-    attestations: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
   uniffi_ddk_ffi_fn_func_contract_info_payouts(
     contractInfo: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_contract_refund_transaction(
+  uniffi_ddk_ffi_fn_func_contract_transactions(
     offer: Uint8Array,
     accept: Uint8Array,
     sign: Uint8Array,
@@ -1443,80 +1160,12 @@ interface NativeModuleInterface {
     passphrase: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_cet(
-    localOutput: Uint8Array,
-    localPayoutSerialId: bigint,
-    remoteOutput: Uint8Array,
-    remotePayoutSerialId: bigint,
-    fundTxId: Uint8Array,
-    fundVout: number,
-    lockTime: number,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_cet_adaptor_points_from_oracle_info(
-    oracleInfo: Uint8Array,
-    msgs: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_cet_adaptor_sigs_from_oracle_info(
-    cets: Uint8Array,
-    oracleInfo: Uint8Array,
-    fundingSecretKey: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    fundOutputValue: bigint,
-    msgs: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_cet_adaptor_sigs_from_points(
-    cets: Uint8Array,
-    adaptorPoints: Uint8Array,
-    fundingSecretKey: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    fundOutputValue: bigint,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_cets(
-    fundTxId: Uint8Array,
-    fundVout: number,
-    localFinalScriptPubkey: Uint8Array,
-    remoteFinalScriptPubkey: Uint8Array,
-    outcomes: Uint8Array,
-    lockTime: number,
-    localSerialId: bigint,
-    remoteSerialId: bigint,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
   uniffi_ddk_ffi_fn_func_create_dlc_splice_input(
     prevOffer: Uint8Array,
     prevAccept: Uint8Array,
     prevSign: Uint8Array,
     localParty: Uint8Array,
     inputSerialId: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_dlc_transactions(
-    outcomes: Uint8Array,
-    localParams: Uint8Array,
-    remoteParams: Uint8Array,
-    refundLocktime: number,
-    feeRate: bigint,
-    fundLockTime: number,
-    cetLockTime: number,
-    fundOutputSerialId: bigint,
-    contractFlags: number,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_dlc_transactions_with_fee_rule(
-    outcomes: Uint8Array,
-    localParams: Uint8Array,
-    remoteParams: Uint8Array,
-    refundLocktime: number,
-    feeRate: bigint,
-    fundLockTime: number,
-    cetLockTime: number,
-    fundOutputSerialId: bigint,
-    contractFlags: number,
-    feeRule: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
   uniffi_ddk_ffi_fn_func_create_extkey_from_parent_path(
@@ -1529,100 +1178,25 @@ interface NativeModuleInterface {
     network: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_fund_tx_locking_script(
-    localFundPubkey: Uint8Array,
-    remoteFundPubkey: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_funding_psbt(
-    offer: Uint8Array,
-    accept: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
   uniffi_ddk_ffi_fn_func_create_offer(params: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_refund_transaction(
-    localFinalScriptPubkey: Uint8Array,
-    remoteFinalScriptPubkey: Uint8Array,
-    localAmount: bigint,
-    remoteAmount: bigint,
-    lockTime: number,
-    fundTxId: Uint8Array,
-    fundVout: number,
+  uniffi_ddk_ffi_fn_func_decrypt_adaptor_signature(
+    signature: Uint8Array,
+    oracleSignatures: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_spliced_dlc_transactions(
-    outcomes: Uint8Array,
-    localParams: Uint8Array,
-    remoteParams: Uint8Array,
-    refundLocktime: number,
-    feeRate: bigint,
-    fundLockTime: number,
-    cetLockTime: number,
-    fundOutputSerialId: bigint,
-    contractFlags: number,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_spliced_dlc_transactions_with_fee_rule(
-    outcomes: Uint8Array,
-    localParams: Uint8Array,
-    remoteParams: Uint8Array,
-    refundLocktime: number,
-    feeRate: bigint,
-    fundLockTime: number,
-    cetLockTime: number,
-    fundOutputSerialId: bigint,
-    contractFlags: number,
-    feeRule: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_create_xpriv_from_parent_path(
-    seedOrXpriv: Uint8Array,
-    baseDerivationPath: Uint8Array,
-    network: Uint8Array,
-    path: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_dlc_input_max_witness_len(uniffi_out_err: UniffiRustCallStatus): number
-  uniffi_ddk_ffi_fn_func_dlc_transactions_from_messages(
-    offer: Uint8Array,
-    accept: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_dlc_transactions_from_signed_messages(
+  uniffi_ddk_ffi_fn_func_finalize_request(
     offer: Uint8Array,
     accept: Uint8Array,
     sign: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_extract_ecdsa_signature_from_oracle_signatures(
-    oracleSignatures: Uint8Array,
-    adaptorSignature: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
   uniffi_ddk_ffi_fn_func_finalize_sign(offer: Uint8Array, accept: Uint8Array, sign: Uint8Array, signers: bigint): bigint
-  uniffi_ddk_ffi_fn_func_finalize_sign_with_signatures(
-    offer: Uint8Array,
-    accept: Uint8Array,
-    sign: Uint8Array,
-    signedFundingPsbt: Uint8Array,
-    dlcInputSignatures: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_func_funding_input(
-    previousTransaction: Uint8Array,
-    vout: number,
-    inputSerialId: Uint8Array,
-    sequence: number,
-    maxWitnessLen: number,
-    redeemScript: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
+  uniffi_ddk_ffi_fn_func_funding_input(params: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array
   uniffi_ddk_ffi_fn_func_get_pubkey_from_extkey(
     extkey: Uint8Array,
     network: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_get_total_input_vsize(inputs: Uint8Array, uniffi_out_err: UniffiRustCallStatus): number
   uniffi_ddk_ffi_fn_func_get_xpub_from_xpriv(
     xpriv: Uint8Array,
     network: Uint8Array,
@@ -1632,23 +1206,35 @@ interface NativeModuleInterface {
     offer: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_prepare_accept_offer(
+  uniffi_ddk_ffi_fn_func_settle_cet(
     offer: Uint8Array,
-    params: Uint8Array,
+    accept: Uint8Array,
+    sign: Uint8Array,
+    attestations: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_prepare_finalize_sign(
+  uniffi_ddk_ffi_fn_func_settle_refund(
     offer: Uint8Array,
     accept: Uint8Array,
     sign: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_prepare_sign_accept(
+  uniffi_ddk_ffi_fn_func_sign_accept(offer: Uint8Array, accept: Uint8Array, signers: bigint): bigint
+  uniffi_ddk_ffi_fn_func_sign_cet_adaptors(
+    adaptors: Uint8Array,
+    secretKey: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): Uint8Array
+  uniffi_ddk_ffi_fn_func_sign_contract(
+    request: Uint8Array,
+    secretKey: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): Uint8Array
+  uniffi_ddk_ffi_fn_func_sign_request(
     offer: Uint8Array,
     accept: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_func_sign_accept(offer: Uint8Array, accept: Uint8Array, signers: bigint): bigint
   uniffi_ddk_ffi_fn_func_spliced_contract_ids(offer: Uint8Array, uniffi_out_err: UniffiRustCallStatus): Uint8Array
   uniffi_ddk_ffi_fn_func_validate_accept(
     offer: Uint8Array,
@@ -1662,111 +1248,23 @@ interface NativeModuleInterface {
     nowUnix: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): void
-  uniffi_ddk_ffi_fn_func_validate_sign(
+  uniffi_ddk_ffi_fn_func_verify_cet_adaptors(
+    adaptors: Uint8Array,
+    publicKey: Uint8Array,
+    signatures: Uint8Array,
+    uniffi_out_err: UniffiRustCallStatus,
+  ): void
+  uniffi_ddk_ffi_fn_func_verify_contract(
     offer: Uint8Array,
     accept: Uint8Array,
     sign: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
-  ): void
-  uniffi_ddk_ffi_fn_func_verify_cet_adaptor_sigs_from_oracle_info(
-    adaptorSigs: Uint8Array,
-    cets: Uint8Array,
-    oracleInfos: Uint8Array,
-    pubkey: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    totalCollateral: bigint,
-    msgs: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): number
+  ): Uint8Array
   uniffi_ddk_ffi_fn_func_version(uniffi_out_err: UniffiRustCallStatus): Uint8Array
-  uniffi_ddk_ffi_fn_method_adaptorsignature_verify_from_oracle_info(
+  uniffi_ddk_ffi_fn_method_contracterror_uniffi_trait_display(
     uniffiSelf: Uint8Array,
-    cet: Uint8Array,
-    oracleInfos: Uint8Array,
-    pubkey: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    totalCollateral: bigint,
-    msgs: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): number
-  uniffi_ddk_ffi_fn_method_partyparams_change_output_and_fees(
-    uniffiSelf: Uint8Array,
-    feeRate: bigint,
     uniffi_out_err: UniffiRustCallStatus,
   ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_add_signature(
-    uniffiSelf: Uint8Array,
-    signature: Uint8Array,
-    pubkey: Uint8Array,
-    inputIndex: number,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_cet_adaptor_signature_from_oracle_info(
-    uniffiSelf: Uint8Array,
-    oracleInfo: Uint8Array,
-    fundingSk: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    totalCollateral: bigint,
-    msgs: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_cet_adaptor_signature_inputs(
-    uniffiSelf: Uint8Array,
-    oracleInfo: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    fundOutputValue: bigint,
-    msgs: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_cet_sighash(
-    uniffiSelf: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    fundOutputValue: bigint,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_raw_funding_input_signature(
-    uniffiSelf: Uint8Array,
-    privkey: Uint8Array,
-    prevTxId: Uint8Array,
-    prevTxVout: number,
-    value: bigint,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_sign_cet(
-    uniffiSelf: Uint8Array,
-    adaptorSignature: Uint8Array,
-    oracleSignatures: Uint8Array,
-    fundingSecretKey: Uint8Array,
-    otherPubkey: Uint8Array,
-    fundingScriptPubkey: Uint8Array,
-    fundOutputValue: bigint,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_sign_fund_input(
-    uniffiSelf: Uint8Array,
-    privkey: Uint8Array,
-    prevTxId: Uint8Array,
-    prevTxVout: number,
-    value: bigint,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_sign_multi_sig_input(
-    uniffiSelf: Uint8Array,
-    dlcInput: Uint8Array,
-    localPrivkey: Uint8Array,
-    remoteSignature: Uint8Array,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): Uint8Array
-  uniffi_ddk_ffi_fn_method_transaction_verify_fund_signature(
-    uniffiSelf: Uint8Array,
-    signature: Uint8Array,
-    pubkey: Uint8Array,
-    txid: Uint8Array,
-    vout: number,
-    inputAmount: bigint,
-    uniffi_out_err: UniffiRustCallStatus,
-  ): number
-  uniffi_ddk_ffi_fn_method_txoutput_is_dust(uniffiSelf: Uint8Array, uniffi_out_err: UniffiRustCallStatus): number
   uniffi_ddk_ffi_fn_constructor_contractkeyprovider_from_descriptor(
     descriptor: Uint8Array,
     uniffi_out_err: UniffiRustCallStatus,
@@ -1846,51 +1344,39 @@ interface NativeModuleInterface {
   ): bigint
   ffi_ddk_ffi_uniffi_contract_version(): number
   uniffi_ddk_ffi_checksum_func_accept_offer(): number
+  uniffi_ddk_ffi_checksum_func_accept_request(): number
+  uniffi_ddk_ffi_checksum_func_build_dlc_transactions(): number
+  uniffi_ddk_ffi_checksum_func_cet_adaptor_points(): number
   uniffi_ddk_ffi_checksum_func_chain_hash_from_network(): number
-  uniffi_ddk_ffi_checksum_func_complete_accept_offer(): number
-  uniffi_ddk_ffi_checksum_func_complete_sign_accept(): number
+  uniffi_ddk_ffi_checksum_func_complete_accept(): number
+  uniffi_ddk_ffi_checksum_func_complete_finalize(): number
+  uniffi_ddk_ffi_checksum_func_complete_sign(): number
   uniffi_ddk_ffi_checksum_func_compute_contract_id(): number
-  uniffi_ddk_ffi_checksum_func_contract_cet_transaction(): number
   uniffi_ddk_ffi_checksum_func_contract_info_payouts(): number
-  uniffi_ddk_ffi_checksum_func_contract_refund_transaction(): number
+  uniffi_ddk_ffi_checksum_func_contract_transactions(): number
   uniffi_ddk_ffi_checksum_func_convert_mnemonic_to_seed(): number
-  uniffi_ddk_ffi_checksum_func_create_cet(): number
-  uniffi_ddk_ffi_checksum_func_create_cet_adaptor_points_from_oracle_info(): number
-  uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_oracle_info(): number
-  uniffi_ddk_ffi_checksum_func_create_cet_adaptor_sigs_from_points(): number
-  uniffi_ddk_ffi_checksum_func_create_cets(): number
   uniffi_ddk_ffi_checksum_func_create_dlc_splice_input(): number
-  uniffi_ddk_ffi_checksum_func_create_dlc_transactions(): number
-  uniffi_ddk_ffi_checksum_func_create_dlc_transactions_with_fee_rule(): number
   uniffi_ddk_ffi_checksum_func_create_extkey_from_parent_path(): number
   uniffi_ddk_ffi_checksum_func_create_extkey_from_seed(): number
-  uniffi_ddk_ffi_checksum_func_create_fund_tx_locking_script(): number
-  uniffi_ddk_ffi_checksum_func_create_funding_psbt(): number
   uniffi_ddk_ffi_checksum_func_create_offer(): number
-  uniffi_ddk_ffi_checksum_func_create_refund_transaction(): number
-  uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions(): number
-  uniffi_ddk_ffi_checksum_func_create_spliced_dlc_transactions_with_fee_rule(): number
-  uniffi_ddk_ffi_checksum_func_create_xpriv_from_parent_path(): number
-  uniffi_ddk_ffi_checksum_func_dlc_input_max_witness_len(): number
-  uniffi_ddk_ffi_checksum_func_dlc_transactions_from_messages(): number
-  uniffi_ddk_ffi_checksum_func_dlc_transactions_from_signed_messages(): number
-  uniffi_ddk_ffi_checksum_func_extract_ecdsa_signature_from_oracle_signatures(): number
+  uniffi_ddk_ffi_checksum_func_decrypt_adaptor_signature(): number
+  uniffi_ddk_ffi_checksum_func_finalize_request(): number
   uniffi_ddk_ffi_checksum_func_finalize_sign(): number
-  uniffi_ddk_ffi_checksum_func_finalize_sign_with_signatures(): number
   uniffi_ddk_ffi_checksum_func_funding_input(): number
   uniffi_ddk_ffi_checksum_func_get_pubkey_from_extkey(): number
-  uniffi_ddk_ffi_checksum_func_get_total_input_vsize(): number
   uniffi_ddk_ffi_checksum_func_get_xpub_from_xpriv(): number
   uniffi_ddk_ffi_checksum_func_offer_temporary_contract_id(): number
-  uniffi_ddk_ffi_checksum_func_prepare_accept_offer(): number
-  uniffi_ddk_ffi_checksum_func_prepare_finalize_sign(): number
-  uniffi_ddk_ffi_checksum_func_prepare_sign_accept(): number
+  uniffi_ddk_ffi_checksum_func_settle_cet(): number
+  uniffi_ddk_ffi_checksum_func_settle_refund(): number
   uniffi_ddk_ffi_checksum_func_sign_accept(): number
+  uniffi_ddk_ffi_checksum_func_sign_cet_adaptors(): number
+  uniffi_ddk_ffi_checksum_func_sign_contract(): number
+  uniffi_ddk_ffi_checksum_func_sign_request(): number
   uniffi_ddk_ffi_checksum_func_spliced_contract_ids(): number
   uniffi_ddk_ffi_checksum_func_validate_accept(): number
   uniffi_ddk_ffi_checksum_func_validate_offer(): number
-  uniffi_ddk_ffi_checksum_func_validate_sign(): number
-  uniffi_ddk_ffi_checksum_func_verify_cet_adaptor_sigs_from_oracle_info(): number
+  uniffi_ddk_ffi_checksum_func_verify_cet_adaptors(): number
+  uniffi_ddk_ffi_checksum_func_verify_contract(): number
   uniffi_ddk_ffi_checksum_func_version(): number
   uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_descriptor(): number
   uniffi_ddk_ffi_checksum_constructor_contractkeyprovider_from_mnemonic(): number

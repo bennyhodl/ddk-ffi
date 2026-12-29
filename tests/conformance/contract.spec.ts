@@ -1,5 +1,6 @@
 import { beforeAll, describe, test, expect } from 'vitest'
 import * as ddk from '@bennyblader/ddk'
+import { Psbt, Transaction, type Signer } from 'bitcoinjs-lib'
 
 // ---------------------------------------------------------------------------
 // Fixtures (generated from the ddk-ffi Rust tests)
@@ -47,6 +48,18 @@ const buf = (hex: string) => Buffer.from(hex, 'hex')
 const bytes = (u: Uint8Array) => Buffer.from(u.buffer, u.byteOffset, u.byteLength)
 const tempId = (marker: number) => Buffer.alloc(32, marker)
 const FUNDING_SERIAL = 100n
+const tag = (e: unknown) => (e as { tag?: string }).tag
+
+/** A bitcoinjs-lib signer over a raw secret key. */
+const signerFor = (secretKey: Uint8Array): Signer => {
+  const key = ddk.PrivateKeySigner.fromSecretKey(secretKey)
+  return { publicKey: key.publicKey(), sign: (hash) => key.signEcdsa(hash) }
+}
+/** The key of OFFERER_DESCRIPTOR's index-0 coin; the fixture seed is 64 threes. */
+const offererCoinKey = () => {
+  const master = ddk.createExtkeyFromSeed(Buffer.alloc(64, 3), 'regtest')
+  return ddk.createExtkeyFromParentPath(master, "m/84'/1'/0'/0/0").slice(46)
+}
 
 // Builds and signs a complete single-funded contract, returning every artifact.
 async function runFullFlow(options?: {
@@ -60,7 +73,11 @@ async function runFullFlow(options?: {
   const offerTempId = options?.offerTempId ?? tempId(0x5c)
   const spk = buf(OFFERER_SPK_HEX)
 
-  const funding = ddk.fundingInput(buf(PREV_TX_HEX), 0, FUNDING_SERIAL, 0xffffffff, 108, Buffer.alloc(0))
+  const funding = ddk.fundingInput({
+    previousTransaction: Transaction.fromHex(PREV_TX_HEX),
+    vout: 0,
+    inputSerialId: FUNDING_SERIAL,
+  })
 
   const offer = ddk.createOffer({
     chainHash: ddk.chainHashFromNetwork('regtest'),
@@ -131,29 +148,33 @@ describe('binding surface', () => {
     const fns = [
       'chainHashFromNetwork',
       'fundingInput',
-      'dlcInputMaxWitnessLen',
+      'createDlcSpliceInput',
       'createOffer',
+      'acceptOffer',
+      'signAccept',
+      'finalizeSign',
+      'acceptRequest',
+      'completeAccept',
+      'signRequest',
+      'completeSign',
+      'finalizeRequest',
+      'completeFinalize',
+      'signContract',
+      'cetAdaptorPoints',
+      'signCetAdaptors',
+      'verifyCetAdaptors',
+      'decryptAdaptorSignature',
+      'buildDlcTransactions',
       'validateOffer',
       'validateAccept',
-      'validateSign',
+      'verifyContract',
+      'settleCet',
+      'settleRefund',
+      'contractTransactions',
       'computeContractId',
       'offerTemporaryContractId',
       'contractInfoPayouts',
-      'acceptOffer',
-      'createFundingPsbt',
-      'dlcTransactionsFromMessages',
-      'signAccept',
-      'finalizeSign',
-      'contractCetTransaction',
-      'contractRefundTransaction',
-      'createDlcSpliceInput',
       'splicedContractIds',
-      'prepareAcceptOffer',
-      'completeAcceptOffer',
-      'prepareSignAccept',
-      'completeSignAccept',
-      'finalizeSignWithSignatures',
-      'prepareFinalizeSign',
     ]
     for (const name of fns) {
       expect(typeof (ddk as Record<string, unknown>)[name], name).toBe('function')
@@ -196,7 +217,7 @@ describe('ContractKeyProvider', () => {
       provider.fundingPubkey(Buffer.alloc(31))
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('InvalidLength')
+      expect(tag(e)).toBe('InvalidLength')
     }
   })
 
@@ -205,7 +226,7 @@ describe('ContractKeyProvider', () => {
       ddk.ContractKeyProvider.fromSeed(Buffer.alloc(64), 'mainnet-typo')
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('InvalidNetwork')
+      expect(tag(e)).toBe('InvalidNetwork')
     }
   })
 })
@@ -217,12 +238,12 @@ describe('offer-building helpers', () => {
     }
   })
 
-  test('dlcInputMaxWitnessLen is 220', async () => {
-    expect(ddk.dlcInputMaxWitnessLen()).toBe(220)
-  })
-
   test('fundingInput encodes a FundingInput', async () => {
-    const input = ddk.fundingInput(buf(PREV_TX_HEX), 0, FUNDING_SERIAL, 0xffffffff, 108, Buffer.alloc(0))
+    const input = ddk.fundingInput({
+      previousTransaction: Transaction.fromHex(PREV_TX_HEX),
+      vout: 0,
+      inputSerialId: FUNDING_SERIAL,
+    })
     expect(input instanceof Uint8Array).toBe(true)
     expect(input.length).toBeGreaterThan(0)
   })
@@ -241,38 +262,40 @@ describe('full single-funded lifecycle', () => {
 
   test('acceptOffer -> AcceptResult with transactions + psbt', async () => {
     expect(flow.accept.length).toBeGreaterThan(0)
-    expect(flow.acceptResult.fundingPsbt.length).toBeGreaterThan(0)
+    expect(flow.acceptResult.fundingPsbt).toBeInstanceOf(Psbt)
     expect(flow.acceptResult.transactions.cets.length).toBe(2) // two enum outcomes
     expect(() => ddk.validateAccept(flow.offer, flow.accept)).not.toThrow()
   })
 
-  test('signAccept -> validateSign', async () => {
-    expect(flow.signResult.sign.length).toBeGreaterThan(0)
-    expect(() => ddk.validateSign(flow.offer, flow.accept, flow.signResult.sign)).not.toThrow()
+  test('signAccept -> verifyContract', async () => {
+    const verified = ddk.verifyContract(flow.offer, flow.accept, flow.signResult.sign)
+    const id = bytes(ddk.computeContractId(flow.offer, flow.accept))
+    for (const result of [verified, flow.acceptResult, flow.signResult]) {
+      expect(bytes(result.contractId)).toEqual(id)
+    }
+    expect(verified.transactions.fund.getId()).toBe(flow.fundingTx.getId())
   })
 
   test('finalizeSign -> a signed funding transaction', async () => {
-    expect(flow.fundingTx instanceof Uint8Array).toBe(true)
-    expect(flow.fundingTx.length).toBeGreaterThan(0)
-    // Signing added witnesses, so the final transaction is larger than the
-    // unsigned one acceptOffer rebuilt.
-    expect(flow.fundingTx.length).toBeGreaterThan(flow.acceptResult.transactions.fund.rawBytes.length)
+    expect(flow.fundingTx).toBeInstanceOf(Transaction)
+    expect(flow.fundingTx.ins[0]!.witness.length).toBe(2)
+    // The result names the output every settlement spends, so no caller has to
+    // search for it.
+    const { fundTxid, fundVout, fundValue, fund } = flow.acceptResult.transactions
+    expect(flow.fundingTx.getId()).toBe(fundTxid)
+    expect(fund.outs[fundVout]!.value).toBe(fundValue)
   })
 
   // The whole point of the stateless API: nothing is stored, so every artifact
   // has to come back byte-identical from the messages alone.
-  test('createFundingPsbt rebuilds the PSBT acceptOffer returned', async () => {
-    expect(bytes(ddk.createFundingPsbt(flow.offer, flow.accept)).equals(flow.acceptResult.fundingPsbt)).toBe(true)
-  })
-
-  test('dlcTransactionsFromMessages rebuilds what acceptOffer returned', async () => {
-    const rebuilt = ddk.dlcTransactionsFromMessages(flow.offer, flow.accept)
-    expect(bytes(rebuilt.fund.rawBytes).equals(flow.acceptResult.transactions.fund.rawBytes)).toBe(true)
-    expect(bytes(rebuilt.refund.rawBytes).equals(flow.acceptResult.transactions.refund.rawBytes)).toBe(true)
-    expect(rebuilt.cets.length).toBe(flow.acceptResult.transactions.cets.length)
-    rebuilt.cets.forEach((cet, i) => {
-      expect(bytes(cet.rawBytes).equals(flow.acceptResult.transactions.cets[i]!.rawBytes)).toBe(true)
-    })
+  test('contractTransactions rebuilds what acceptOffer returned', async () => {
+    const hex = (txs: ddk.DlcTransactions) => [txs.fund, txs.refund, ...txs.cets].map((tx) => tx.toHex())
+    const expected = hex(flow.acceptResult.transactions)
+    expect(hex(ddk.contractTransactions(flow.offer, flow.accept))).toEqual(expected)
+    expect(hex(ddk.contractTransactions(flow.offer, flow.accept, flow.signResult.sign))).toEqual(expected)
+    expect(ddk.signRequest(flow.offer, flow.accept).funding.psbt.toBase64()).toBe(
+      flow.acceptResult.fundingPsbt.toBase64(),
+    )
   })
 })
 
@@ -287,12 +310,12 @@ describe('validation rejects tampered / mismatched messages', () => {
       ddk.validateOffer(buf('deadbeef'), 100, 100_000, NOW_UNIX)
       throw new Error('should have thrown')
     } catch (e) {
-      expect(typeof (e as { tag?: string }).tag).toBe('string')
+      expect(typeof tag(e)).toBe('string')
     }
   })
 
-  test('validateSign rejects a non-sign message', async () => {
-    expect(() => ddk.validateSign(flow.offer, flow.accept, flow.accept)).toThrow()
+  test('verifyContract rejects a non-sign message', async () => {
+    expect(() => ddk.verifyContract(flow.offer, flow.accept, flow.accept)).toThrow()
   })
 
   test('validateAccept rejects bytes that are not an accept for this offer', async () => {
@@ -315,9 +338,9 @@ describe('validation rejects tampered / mismatched messages', () => {
     expect(
       bytes(ddk.computeContractId(flow.offer, again.accept)).equals(ddk.computeContractId(flow.offer, flow.accept)),
     ).toBe(true)
-    const fromOther = ddk.dlcTransactionsFromMessages(flow.offer, again.accept)
-    expect(bytes(fromOther.fund.rawBytes).equals(flow.acceptResult.transactions.fund.rawBytes)).toBe(true)
-    expect(bytes(fromOther.refund.rawBytes).equals(flow.acceptResult.transactions.refund.rawBytes)).toBe(true)
+    const fromOther = ddk.contractTransactions(flow.offer, again.accept)
+    expect(fromOther.fund.toHex()).toBe(flow.acceptResult.transactions.fund.toHex())
+    expect(fromOther.refund.toHex()).toBe(flow.acceptResult.transactions.refund.toHex())
   })
 
   test('validateOffer rejects an oracle timeout outside the accepted window', async () => {
@@ -337,7 +360,21 @@ describe('validation rejects tampered / mismatched messages', () => {
       ddk.computeContractId(buf('deadbeef'), flow.accept)
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('Serialization')
+      expect(tag(e)).toBe('Serialization')
+    }
+  })
+
+  // A PSBT or transaction that Rust cannot read is the library's own error, not
+  // a bare Error from the conversion, and its text says what was wrong.
+  test('an unreadable PSBT surfaces as Serialization', async () => {
+    const notAPsbt = { toBase64: () => 'bm90IGEgcHNidA==' } as unknown as Psbt
+    try {
+      ddk.completeFinalize(flow.offer, flow.accept, flow.signResult.sign, notAPsbt)
+      throw new Error('should have thrown')
+    } catch (e) {
+      expect(tag(e)).toBe('Serialization')
+      expect(ddk.ContractError.instanceOf(e)).toBe(true)
+      expect(String(e)).toContain('failed to decode PSBT')
     }
   })
 })
@@ -352,12 +389,6 @@ describe('inspection', () => {
     const id = ddk.computeContractId(flow.offer, flow.accept)
     expect(id.length).toBe(32)
     expect(bytes(id).equals(ddk.computeContractId(flow.offer, flow.accept))).toBe(true)
-  })
-
-  test('dlcTransactionsFromMessages rebuilds the transactions', async () => {
-    const txs = ddk.dlcTransactionsFromMessages(flow.offer, flow.accept)
-    expect(txs.cets.length).toBe(2)
-    expect(txs.fund.rawBytes instanceof Uint8Array).toBe(true)
   })
 
   test('contractInfoPayouts derives the enum payout table', async () => {
@@ -381,46 +412,45 @@ describe('settlement', () => {
   })
   const up = [{ oracleIndex: 0, attestation: buf(ATTESTATION_UP_HEX) }]
 
-  test('contractCetTransaction builds the CET for the attested outcome from the messages alone', async () => {
-    const cet = ddk.contractCetTransaction(flow.offer, flow.accept, flow.signResult.sign, up)
-    expect(cet instanceof Uint8Array).toBe(true)
-    // Both halves of the 2-of-2 are present: the signed CET is larger than the
-    // unsigned one rebuilt from the messages.
-    const unsigned = ddk.dlcTransactionsFromSignedMessages(flow.offer, flow.accept, flow.signResult.sign)
-    expect(cet.length).toBeGreaterThan(unsigned.cets[0]!.rawBytes.length)
+  test('settleCet builds the CET for the attested outcome from the messages alone', async () => {
+    const cet = ddk.settleCet(flow.offer, flow.accept, flow.signResult.sign, up)
+    const unsigned = ddk.contractTransactions(flow.offer, flow.accept, flow.signResult.sign)
+    expect(cet.getId()).toBe(unsigned.cets[0]!.getId())
+    // OP_0, both halves of the 2-of-2, and its script.
+    expect(cet.ins[0]!.witness.length).toBe(4)
     // The other outcome resolves to a different CET.
-    const down = ddk.contractCetTransaction(flow.offer, flow.accept, flow.signResult.sign, [
+    const down = ddk.settleCet(flow.offer, flow.accept, flow.signResult.sign, [
       { oracleIndex: 0, attestation: buf(ATTESTATION_DOWN_HEX) },
     ])
-    expect(bytes(down).equals(cet)).toBe(false)
+    expect(down.getId()).toBe(unsigned.cets[1]!.getId())
   })
 
   test('an outcome the contract does not have throws NoMatchingOutcome', async () => {
     try {
-      ddk.contractCetTransaction(flow.offer, flow.accept, flow.signResult.sign, [
+      ddk.settleCet(flow.offer, flow.accept, flow.signResult.sign, [
         { oracleIndex: 0, attestation: buf(ATTESTATION_SIDEWAYS_HEX) },
       ])
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('NoMatchingOutcome')
+      expect(tag(e)).toBe('NoMatchingOutcome')
     }
   })
 
   test('an out-of-range oracle index throws InvalidAttestation', async () => {
     try {
-      ddk.contractCetTransaction(flow.offer, flow.accept, flow.signResult.sign, [
+      ddk.settleCet(flow.offer, flow.accept, flow.signResult.sign, [
         { oracleIndex: 5, attestation: buf(ATTESTATION_UP_HEX) },
       ])
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('InvalidAttestation')
+      expect(tag(e)).toBe('InvalidAttestation')
     }
   })
 
-  test('contractRefundTransaction builds the refund from the two refund signatures', async () => {
-    const refund = ddk.contractRefundTransaction(flow.offer, flow.accept, flow.signResult.sign)
-    const unsigned = ddk.dlcTransactionsFromSignedMessages(flow.offer, flow.accept, flow.signResult.sign)
-    expect(refund.length).toBeGreaterThan(unsigned.refund.rawBytes.length)
+  test('settleRefund builds the refund from the two refund signatures', async () => {
+    const refund = ddk.settleRefund(flow.offer, flow.accept, flow.signResult.sign)
+    expect(refund.getId()).toBe(flow.signResult.transactions.refund.getId())
+    expect(refund.ins[0]!.witness.length).toBe(4)
   })
 
   test('a message whose signatures belong to another contract is rejected', async () => {
@@ -428,8 +458,8 @@ describe('settlement', () => {
     // different keys on both sides, whose messages are individually well formed.
     const other = await runFullFlow({ offerTempId: tempId(0x77) })
     expect(bytes(other.signResult.sign).equals(flow.signResult.sign)).toBe(false)
-    expect(() => ddk.contractRefundTransaction(flow.offer, flow.accept, other.signResult.sign)).toThrow()
-    expect(() => ddk.contractCetTransaction(flow.offer, other.accept, flow.signResult.sign, up)).toThrow()
+    expect(() => ddk.settleRefund(flow.offer, flow.accept, other.signResult.sign)).toThrow()
+    expect(() => ddk.settleCet(flow.offer, other.accept, flow.signResult.sign, up)).toThrow()
   })
 })
 
@@ -520,20 +550,22 @@ describe('splicing', () => {
     splice = await runSpliceOut()
   })
 
-  test('prepareFinalizeSign lists the acceptor half of the spliced contract once the sign verifies', async () => {
-    const request = ddk.prepareFinalizeSign(splice.offerB, splice.acceptB, splice.signB)
-    expect(request.dlcInputs.length).toBe(1)
-    expect(bytes(request.dlcInputs[0]!.key.contractId)).toEqual(bytes(ddk.computeContractId(flow.offer, flow.accept)))
+  test('finalizeRequest lists the acceptor half of the spliced contract once the sign verifies', async () => {
+    const request = ddk.finalizeRequest(splice.offerB, splice.acceptB, splice.signB)
+    expect(request.spliceInputs.length).toBe(1)
+    expect(bytes(request.spliceInputs[0]!.key.contractId)).toEqual(
+      bytes(ddk.computeContractId(flow.offer, flow.accept)),
+    )
     // A's temporary id is recovered from the splice input, not supplied.
-    expect(bytes(request.dlcInputs[0]!.key.temporaryContractId)).toEqual(flow.offerTempId)
-    expect(bytes(request.dlcInputs[0]!.key.fundingPubkey)).toEqual(
+    expect(bytes(request.spliceInputs[0]!.key.temporaryContractId)).toEqual(flow.offerTempId)
+    expect(bytes(request.spliceInputs[0]!.key.fundingPubkey)).toEqual(
       bytes(flow.acceptorKeys.fundingPubkey(flow.offerTempId)),
     )
-    expect(request.fundingPsbt.length).toBeGreaterThan(0)
+    expect(request.psbt).toBeInstanceOf(Psbt)
     // Nothing to sign for a contract that splices nothing.
-    expect(ddk.prepareFinalizeSign(flow.offer, flow.accept, flow.signResult.sign).dlcInputs).toEqual([])
+    expect(ddk.finalizeRequest(flow.offer, flow.accept, flow.signResult.sign).spliceInputs).toEqual([])
     // Another contract's sign message is rejected before any request is built.
-    expect(() => ddk.prepareFinalizeSign(splice.offerB, splice.acceptB, flow.signResult.sign)).toThrow()
+    expect(() => ddk.finalizeRequest(splice.offerB, splice.acceptB, flow.signResult.sign)).toThrow()
   })
 
   test('splicedContractIds names the spliced contract', async () => {
@@ -544,25 +576,22 @@ describe('splicing', () => {
   })
 
   test('signAccept -> finalizeSign completes a spliced contract', async () => {
-    expect(splice.fundingTx instanceof Uint8Array).toBe(true)
-    expect(() => ddk.validateSign(splice.offerB, splice.acceptB, splice.signB)).not.toThrow()
-    // Witnesses were added for the prior 2-of-2, so the signed transaction is
-    // larger than the unsigned one rebuilt from the messages.
-    const unsigned = ddk.dlcTransactionsFromMessages(splice.offerB, splice.acceptB)
-    expect(splice.fundingTx.length).toBeGreaterThan(unsigned.fund.rawBytes.length)
-    // Single input: the prior contract's funding output is the only thing spent.
-    expect(unsigned.fund.inputs.length).toBe(1)
+    const { fund } = ddk.verifyContract(splice.offerB, splice.acceptB, splice.signB).transactions
+    expect(splice.fundingTx.getId()).toBe(fund.getId())
+    // Single input: the prior contract's funding output is the only thing
+    // spent, with both halves of its 2-of-2.
+    expect(splice.fundingTx.ins.length).toBe(1)
+    expect(splice.fundingTx.ins[0]!.witness.length).toBe(4)
   })
 
   test('providers built from the seeds sign the splice with nothing registered', async () => {
     // Fresh instances, as after a restart: no fundingPubkey call, no restore.
     const freshOfferer = new ddk.Signers(ddk.ContractKeyProvider.fromDescriptor(OFFERER_DESCRIPTOR))
     const signed = await ddk.signAccept(splice.offerB, splice.acceptB, freshOfferer)
-    expect(() => ddk.validateSign(splice.offerB, splice.acceptB, signed.sign)).not.toThrow()
+    expect(() => ddk.verifyContract(splice.offerB, splice.acceptB, signed.sign)).not.toThrow()
     const freshAcceptor = new ddk.Signers(ddk.ContractKeyProvider.fromMnemonic(ACCEPTOR_MNEMONIC, undefined, 'regtest'))
-    expect(bytes(await ddk.finalizeSign(splice.offerB, splice.acceptB, splice.signB, freshAcceptor))).toEqual(
-      bytes(splice.fundingTx),
-    )
+    const finalized = await ddk.finalizeSign(splice.offerB, splice.acceptB, splice.signB, freshAcceptor)
+    expect(finalized.toHex()).toBe(splice.fundingTx.toHex())
   })
 
   test('a provider from another seed cannot sign the splice', async () => {
@@ -571,7 +600,7 @@ describe('splicing', () => {
       await ddk.finalizeSign(splice.offerB, splice.acceptB, splice.signB, stranger)
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('Key')
+      expect(tag(e)).toBe('Key')
     }
   })
 
@@ -585,66 +614,118 @@ describe('splicing', () => {
   })
 
   test('the spliced contract settles like any other', async () => {
-    const cet = ddk.contractCetTransaction(splice.offerB, splice.acceptB, splice.signB, [
+    const cet = ddk.settleCet(splice.offerB, splice.acceptB, splice.signB, [
       { oracleIndex: 0, attestation: buf(ATTESTATION_UP_HEX) },
     ])
-    expect(cet.length).toBeGreaterThan(0)
-    const refund = ddk.contractRefundTransaction(splice.offerB, splice.acceptB, splice.signB)
-    expect(refund.length).toBeGreaterThan(0)
-    expect(bytes(refund).equals(cet)).toBe(false)
+    expect(cet.ins[0]!.witness.length).toBe(4)
+    const refund = ddk.settleRefund(splice.offerB, splice.acceptB, splice.signB)
+    expect(refund.ins[0]!.witness.length).toBe(4)
+    expect(refund.getId()).not.toBe(cet.getId())
   })
 })
 
-// External signing is proven end to end in Rust (external.rs), where a test
-// signer can hold raw keys. Here: that its records cross the binding intact.
+// Both parties sign outside the lifecycle calls, the way a PSBT-speaking vault or
+// hardware wallet would: bitcoinjs-lib signs the PSBTs it is handed.
 describe('external signing', () => {
   let flow: Awaited<ReturnType<typeof runFullFlow>>
-  let acceptParams: ddk.AcceptOfferParams
+  let party: ddk.ContractPartyParams
+  const acceptorKey = new Uint8Array(32).fill(0x21)
+  const offererKey = new Uint8Array(32).fill(0x22)
+
   beforeAll(async () => {
-    flow = await runFullFlow()
-    acceptParams = {
+    flow = await runFullFlow({
+      fundingPubkey: signerFor(offererKey).publicKey,
+      signers: held(offererKey),
+    })
+    party = {
+      fundingPubkey: signerFor(acceptorKey).publicKey,
+      fundingInputs: [],
+      payoutSpk: buf(OFFERER_SPK_HEX),
+      changeSpk: buf(OFFERER_SPK_HEX),
+    }
+  })
+
+  function held(secretKey: Uint8Array): ddk.ContractSignerProvider {
+    return { getSigner: () => ddk.PrivateKeySigner.fromSecretKey(secretKey) }
+  }
+
+  test('a contract signed from its PSBTs funds and settles', async () => {
+    // What has to survive an approval that takes a day is plain data.
+    const accepting = ddk.acceptRequest(flow.offer, party)
+    expect(accepting.contract.refund).toBeInstanceOf(Psbt)
+    expect(accepting.contract.cets.length).toBe(2)
+    expect(accepting.contract.adaptorPoints.map((point) => point.cetIndex)).toEqual([0, 1])
+    const { accept } = ddk.completeAccept(
+      flow.offer,
+      accepting.party,
+      ddk.signContract(accepting.contract, acceptorKey),
+      accepting.funding.psbt,
+    )
+
+    const signing = ddk.signRequest(flow.offer, accept)
+    expect(signing.funding.walletInputs).toMatchObject([
+      { inputIndex: 0, inputSerialId: FUNDING_SERIAL, value: 200_000n },
+    ])
+    // signInput alone: a partial signature is enough, finalizing is optional.
+    const signedPsbt = signing.funding.psbt.signInput(0, signerFor(offererCoinKey()))
+    const { sign } = ddk.completeSign(flow.offer, accept, ddk.signContract(signing.contract, offererKey), signedPsbt)
+
+    const finalizing = ddk.finalizeRequest(flow.offer, accept, sign)
+    const fundingTx = ddk.completeFinalize(flow.offer, accept, sign, finalizing.psbt)
+    expect(fundingTx.ins[0]!.witness.length).toBe(2)
+    const cet = ddk.settleCet(flow.offer, accept, sign, [{ oracleIndex: 0, attestation: buf(ATTESTATION_UP_HEX) }])
+    expect(Buffer.from(cet.ins[0]!.hash).reverse().toString('hex')).toBe(fundingTx.getId())
+  })
+
+  test('a splice half is a partial signature on the funding PSBT', async () => {
+    const splice = ddk.createDlcSpliceInput(flow.offer, flow.accept, flow.signResult.sign, ddk.Party.Offer)
+    const spk = buf(OFFERER_SPK_HEX)
+    const offer = ddk.createOffer({
+      chainHash: ddk.chainHashFromNetwork('regtest'),
+      contractInfo: buf(CONTRACT_INFO_60K_HEX),
+      offerCollateralSats: 60_000n,
       party: {
-        fundingPubkey: flow.acceptorKeys.fundingPubkey(flow.offerTempId),
-        fundingInputs: [],
-        payoutSpk: buf(OFFERER_SPK_HEX),
-        payoutSerialId: 4n,
-        changeSpk: buf(OFFERER_SPK_HEX),
-        changeSerialId: 5n,
+        fundingPubkey: signerFor(offererKey).publicKey,
+        fundingInputs: [splice],
+        payoutSpk: spk,
+        changeSpk: spk,
       },
-      minTimeoutInterval: 100,
-      maxTimeoutInterval: 100_000,
-      nowUnix: NOW_UNIX,
-    }
-  })
-
-  test('prepareAcceptOffer names the key, the refund and one PSBT per CET', async () => {
-    const request = ddk.prepareAcceptOffer(flow.offer, acceptParams).request
-    expect(bytes(request.key.fundingPubkey).equals(acceptParams.party.fundingPubkey)).toBe(true)
-    expect(bytes(request.key.temporaryContractId)).toEqual(flow.offerTempId)
-    expect(bytes(request.key.contractId)).toEqual(bytes(ddk.computeContractId(flow.offer, flow.accept)))
-    expect(request.refundPsbt.length).toBeGreaterThan(0)
-    expect(request.cets.length).toBe(2)
-    for (const cet of request.cets) {
-      expect(cet.psbt.length).toBeGreaterThan(0)
-      expect(cet.adaptorPoint.length).toBe(33)
-    }
-    expect(request.splice.dlcInputs).toEqual([])
-  })
-
-  test('prepareSignAccept is for the offering party', async () => {
-    const request = ddk.prepareSignAccept(flow.offer, flow.accept).request
-    expect(bytes(request.key.fundingPubkey).equals(flow.offererKeys.fundingPubkey(flow.offerTempId))).toBe(true)
+      feeRatePerVb: 2n,
+      cetLocktime: 750,
+      refundLocktime: 1_000,
+      contractFlags: 0,
+    })
+    const accepting = ddk.acceptRequest(offer, party)
+    const { accept } = ddk.completeAccept(
+      offer,
+      accepting.party,
+      ddk.signContract(accepting.contract, acceptorKey),
+      accepting.funding.psbt,
+    )
+    const signing = ddk.signRequest(offer, accept)
+    const [input] = signing.funding.spliceInputs
+    const { sign } = ddk.completeSign(
+      offer,
+      accept,
+      ddk.signContract(signing.contract, offererKey),
+      signing.funding.psbt.signInput(input!.inputIndex, signerFor(offererKey)),
+    )
+    const tx = await ddk.finalizeSign(offer, accept, sign, new ddk.Signers(flow.acceptorKeys))
+    expect(tx.ins[0]!.witness.length).toBe(4)
   })
 
   test('a malformed signature is rejected before anything is built', async () => {
+    const request = ddk.acceptRequest(flow.offer, party)
     try {
-      ddk.completeAcceptOffer(ddk.prepareAcceptOffer(flow.offer, acceptParams).context, {
-        refundSignature: Buffer.alloc(10),
-        cetAdaptorSignatures: [],
-      })
+      ddk.completeAccept(
+        flow.offer,
+        request.party,
+        { refundSignature: Buffer.alloc(10), cetAdaptorSignatures: [] },
+        request.funding.psbt,
+      )
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('Serialization')
+      expect(tag(e)).toBe('InvalidSignature')
     }
   })
 })
@@ -677,7 +758,10 @@ describe('consumer contract signer provider', () => {
         }
       },
     }
-    const previous = await runFullFlow({ fundingPubkey: legacyPubkey, signers: provider })
+    const previous = await runFullFlow({
+      fundingPubkey: legacyPubkey,
+      signers: provider,
+    })
     const previousId = ddk.computeContractId(previous.offer, previous.accept)
     const spliceInput = ddk.createDlcSpliceInput(
       previous.offer,
@@ -686,14 +770,11 @@ describe('consumer contract signer provider', () => {
       ddk.Party.Offer,
       900n,
     )
-    const extraInput = ddk.fundingInput(
-      buf(PREV_TX_HEX.slice(0, -8) + '01000000'),
-      0,
-      50n,
-      0xffffffff,
-      108,
-      new Uint8Array(),
-    )
+    const extraInput = ddk.fundingInput({
+      previousTransaction: Transaction.fromHex(PREV_TX_HEX.slice(0, -8) + '01000000'),
+      vout: 0,
+      inputSerialId: 50n,
+    })
     const spk = buf(OFFERER_SPK_HEX)
     const contractInfo = buf(CONTRACT_INFO_HEX.replaceAll('00000000000186a0', '0000000000027100'))
     expect(ddk.contractInfoPayouts(contractInfo).totalCollateralSats).toBe(160_000n)
@@ -733,19 +814,24 @@ describe('consumer contract signer provider', () => {
       },
       new ddk.Signers(previous.acceptorKeys),
     )
-    const prepared = ddk.prepareSignAccept(offer, accepted.accept)
-    expect(prepared.request.splice.dlcInputs.length).toBe(1)
-    expect(prepared.request.splice.dlcInputs[0]!.inputIndex).toBe(1)
-    expect(bytes(prepared.request.splice.dlcInputs[0]!.key.fundingPubkey)).toEqual(bytes(legacyPubkey))
-    expect(bytes(prepared.request.splice.dlcInputs[0]!.key.contractId)).toEqual(bytes(previousId))
+    const { funding } = ddk.signRequest(offer, accepted.accept)
+    expect(funding.spliceInputs.length).toBe(1)
+    expect(funding.spliceInputs[0]!.inputIndex).toBe(1)
+    expect(bytes(funding.spliceInputs[0]!.key.fundingPubkey)).toEqual(bytes(legacyPubkey))
+    expect(bytes(funding.spliceInputs[0]!.key.contractId)).toEqual(bytes(previousId))
     const signed = await ddk.signAccept(
       offer,
       accepted.accept,
       new ddk.Signers(provider).withWallet(new ddk.DescriptorWallet(OFFERER_DESCRIPTOR)),
     )
-    const transaction = await ddk.finalizeSign(offer, accepted.accept, signed.sign, new ddk.Signers(previous.acceptorKeys))
-    expect(signed.transactions.fund.inputs.length).toBe(2)
-    expect(transaction.length).toBeGreaterThan(signed.transactions.fund.rawBytes.length)
+    const transaction = await ddk.finalizeSign(
+      offer,
+      accepted.accept,
+      signed.sign,
+      new ddk.Signers(previous.acceptorKeys),
+    )
+    // The coin's signature and key, and the old contract's 2-of-2.
+    expect(transaction.ins.map((input) => input.witness.length)).toEqual([2, 4])
     expect(
       requests.some(
         (key) =>
@@ -757,13 +843,13 @@ describe('consumer contract signer provider', () => {
     expect(ecdsaCalls).toBe(3) // two refunds and the old contract's splice input
     expect(adaptorCalls).toBe(4) // two outcomes for each contract
     // Both the legacy contract and its successor settle from their messages.
-    const oldCet = ddk.contractCetTransaction(previous.offer, previous.accept, previous.signResult.sign, [
+    const oldCet = ddk.settleCet(previous.offer, previous.accept, previous.signResult.sign, [
       { oracleIndex: 0, attestation: buf(ATTESTATION_UP_HEX) },
     ])
-    const newCet = ddk.contractCetTransaction(offer, accepted.accept, signed.sign, [
+    const newCet = ddk.settleCet(offer, accepted.accept, signed.sign, [
       { oracleIndex: 0, attestation: buf(ATTESTATION_UP_HEX) },
     ])
-    expect(bytes(oldCet)).not.toEqual(bytes(newCet))
+    expect(oldCet.getId()).not.toBe(newCet.getId())
   })
 
   test('callback exceptions and wrong-key signatures reject the operation', async () => {
@@ -811,7 +897,18 @@ describe('Signers', () => {
     expect(calls).toBe(1)
     // Wallet signatures are deterministic (RFC 6979) and the acceptor funds
     // nothing, so the funding transaction is byte-identical either way.
-    expect(bytes(flow.fundingTx)).toEqual(bytes((await runFullFlow()).fundingTx))
+    expect(flow.fundingTx.toHex()).toBe((await runFullFlow()).fundingTx.toHex())
+  })
+
+  test('a bitcoinjs-lib wallet needs no conversion', async () => {
+    const wallet: ddk.FundingWallet = {
+      async signFundingPsbt(psbt) {
+        expect(psbt).toBeInstanceOf(Psbt)
+        return psbt.signInput(0, signerFor(offererCoinKey()))
+      },
+    }
+    const flow = await runFullFlow({ wallet })
+    expect(flow.fundingTx.ins[0]!.witness.length).toBe(2)
   })
 
   test('a wallet that leaves an input unsigned is rejected', async () => {
@@ -820,11 +917,13 @@ describe('Signers', () => {
       await ddk.signAccept(
         flow.offer,
         flow.accept,
-        new ddk.Signers(flow.offererKeys).withWallet({ signFundingPsbt: (psbt) => psbt }),
+        new ddk.Signers(flow.offererKeys).withWallet({
+          signFundingPsbt: (psbt) => psbt,
+        }),
       )
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('MissingFinalizedInput')
+      expect(tag(e)).toBe('MissingFinalizedInput')
     }
   })
 
@@ -834,7 +933,7 @@ describe('Signers', () => {
       await ddk.signAccept(flow.offer, flow.accept, new ddk.Signers(flow.offererKeys))
       throw new Error('should have thrown')
     } catch (e) {
-      expect((e as { tag?: string }).tag).toBe('Wallet')
+      expect(tag(e)).toBe('Wallet')
     }
     // The acceptor contributes no inputs: finalizeSign never asks for a wallet.
     let calls = 0
@@ -854,13 +953,15 @@ describe('Signers', () => {
   })
 
   test('DescriptorWallet rejects watch-only and non-wpkh descriptors', async () => {
-    const pubkey = bytes(ddk.ContractKeyProvider.fromDescriptor(OFFERER_DESCRIPTOR).fundingPubkey(tempId(1))).toString('hex')
+    const pubkey = bytes(ddk.ContractKeyProvider.fromDescriptor(OFFERER_DESCRIPTOR).fundingPubkey(tempId(1))).toString(
+      'hex',
+    )
     for (const descriptor of [`wpkh(${pubkey})`, OFFERER_DESCRIPTOR.replace('wpkh(', 'tr(')]) {
       try {
         new ddk.DescriptorWallet(descriptor)
         throw new Error('should have thrown')
       } catch (e) {
-        expect((e as { tag?: string }).tag, descriptor).toBe('Descriptor')
+        expect(tag(e), descriptor).toBe('Descriptor')
       }
     }
   })

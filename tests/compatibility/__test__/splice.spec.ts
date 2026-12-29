@@ -12,7 +12,7 @@ import {
 } from '../src/cross.js'
 import { BAL_MNEMONIC, DDK_MNEMONIC, MAX_TIMEOUT_INTERVAL, MIN_TIMEOUT_INTERVAL, NOW_UNIX } from '../src/config.js'
 import { ddk, DdkParty } from '../src/ddk.js'
-import { fundVout, makeDdkOffer, txidOf } from '../src/flow.js'
+import { fundVout, makeDdkOffer } from '../src/flow.js'
 import { BitcoindRpc } from '../src/rpc.js'
 import { upDownScenario } from '../src/scenario.js'
 import { bytes, hex, tempId, tlvBody } from '../src/util.js'
@@ -27,9 +27,9 @@ beforeAll(async () => {
   balParty = createBalParty(BAL_MNEMONIC)
 })
 
-/** Value in sats of a raw tx's output at `vout`. */
-function outputValue(raw: Uint8Array, vout: number): bigint {
-  return BigInt(bitcoin.Transaction.fromBuffer(bytes(raw)).outs[vout]!.value)
+/** Value in sats of a tx's output at `vout`. */
+function outputValue(tx: ddk.Transaction, vout: number): bigint {
+  return BigInt(tx.outs[vout]!.value)
 }
 
 async function assertSpends(txid: string, spentTxId: string): Promise<void> {
@@ -46,8 +46,8 @@ describe('splice: ddk offers the successor contract, BAL accepts', () => {
       offerCollateralSats: 600_000n,
     })
 
-    const baseFundVout = fundVout(base.ddkTransactions.fund.rawBytes, base.ddkTransactions.fundingWitnessScript)
-    const baseFundValue = outputValue(base.ddkTransactions.fund.rawBytes, baseFundVout)
+    const baseFundVout = fundVout(base.ddkTransactions.fund, base.ddkTransactions.fundingWitnessScript)
+    const baseFundValue = outputValue(base.ddkTransactions.fund, baseFundVout)
     const baseContractId = hex(ddk.computeContractId(base.offer, base.accept))
 
     // The splice funding input, built independently by both stacks — they
@@ -67,7 +67,7 @@ describe('splice: ddk offers the successor contract, BAL accepts', () => {
     )
     const balSpliceInput = await balParty.client.getMethod('createDlcFundingInput')(
       balInputInfo,
-      bytes(base.ddkTransactions.fund.rawBytes).toString('hex'),
+      base.ddkTransactions.fund.toHex(),
     )
     expect(balSpliceInput.serializeBody().toString('hex')).toBe(hex(ddkSpliceInput))
 
@@ -122,7 +122,7 @@ describe('splice: ddk offers the successor contract, BAL accepts', () => {
       balAccept: balAccept2,
       balSign: balSign2,
       balTransactions: acceptResponse2.dlcTransactions,
-      ddkTransactions: ddk.dlcTransactionsFromMessages(offer2, accept2),
+      ddkTransactions: ddk.contractTransactions(offer2, accept2, sign2),
       fundTxId: fundTxId2,
       ddkParty,
       ddkIsOfferer: true,
@@ -140,8 +140,8 @@ describe('splice: BAL offers the successor contract, ddk accepts', () => {
       offerCollateralSats: 600_000n,
     })
 
-    const baseFundVout = fundVout(base.ddkTransactions.fund.rawBytes, base.ddkTransactions.fundingWitnessScript)
-    const baseFundValue = outputValue(base.ddkTransactions.fund.rawBytes, baseFundVout)
+    const baseFundVout = fundVout(base.ddkTransactions.fund, base.ddkTransactions.fundingWitnessScript)
+    const baseFundValue = outputValue(base.ddkTransactions.fund, baseFundVout)
     const baseContractId = hex(ddk.computeContractId(base.offer, base.accept))
 
     const spliceSerialId = 9n
@@ -157,7 +157,7 @@ describe('splice: BAL offers the successor contract, ddk accepts', () => {
     )
     const balSpliceInput = await balParty.client.getMethod('createDlcFundingInput')(
       balInputInfo,
-      bytes(base.ddkTransactions.fund.rawBytes).toString('hex'),
+      base.ddkTransactions.fund.toHex(),
     )
     // ddk rebuilds the same wire input from the messages alone. DlcInput's
     // local/remote fields are seat-relative and this input will appear in
@@ -169,7 +169,7 @@ describe('splice: BAL offers the successor contract, ddk accepts', () => {
     // collateral math and createDlcOffer consume (the lygos-app pattern).
     const balSpliceInputModel = await balParty.dlc.createDlcFundingInput(
       balInputInfo,
-      bytes(base.ddkTransactions.fund.rawBytes).toString('hex'),
+      base.ddkTransactions.fund.toHex(),
     )
 
     // BAL builds the successor offer around the DLC input, exact-collateral.
@@ -216,14 +216,14 @@ describe('splice: BAL offers the successor contract, ddk accepts', () => {
     balAccept2.validate()
     const signResponse2 = await balParty.dlc.signDlcAccept(balOffer2, balAccept2)
     const sign2: Uint8Array = signResponse2.dlcSign.serialize()
-    ddk.validateSign(offer2, accept2, sign2)
+    ddk.verifyContract(offer2, accept2, sign2)
 
     // ddk finalizes: adds its half of the base 2-of-2, found by the contract
     // id BAL's offer carries, and broadcasts the successor funding transaction.
     const fundingTx2 = await ddk.finalizeSign(offer2, accept2, sign2, ddkParty.signers)
-    const fundTxId2 = await rpc.broadcastAndConfirm(hex(fundingTx2))
+    const fundTxId2 = await rpc.broadcastAndConfirm(fundingTx2.toHex())
     await assertSpends(fundTxId2, base.fundTxId)
-    expect(fundTxId2).toBe(txidOf(acceptResult2.transactions.fund.rawBytes))
+    expect(fundTxId2).toBe(acceptResult2.transactions.fund.getId())
 
     // Settle the successor: ddk signs the CET on an attestation.
     const contract2 = {
@@ -235,7 +235,7 @@ describe('splice: BAL offers the successor contract, ddk accepts', () => {
       balAccept: balAccept2,
       balSign: signResponse2.dlcSign,
       balTransactions: signResponse2.dlcTransactions,
-      ddkTransactions: ddk.dlcTransactionsFromMessages(offer2, accept2),
+      ddkTransactions: ddk.contractTransactions(offer2, accept2, sign2),
       fundTxId: fundTxId2,
       ddkParty,
       ddkIsOfferer: false,

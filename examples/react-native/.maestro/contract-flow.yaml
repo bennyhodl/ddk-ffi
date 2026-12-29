@@ -61,8 +61,8 @@ appId: ddkrn.example
       - assertVisible: 'Run the contract flow'
 
       # Runs createOffer -> validateOffer -> acceptOffer -> validateAccept ->
-      # createFundingPsbt -> signFundingPsbtWithDescriptor -> signAccept ->
-      # validateSign -> finalizeSign -> contractCetTransaction -> contractRefundTransaction
+      # signAccept (a bitcoinjs-lib wallet signs the funding PSBT) ->
+      # verifyContract -> finalizeSign -> settleCet -> settleRefund
       # natively, then renders the results.
       - tapOn:
           id: 'run-flow'
