@@ -230,13 +230,13 @@ Rules to preserve:
   $NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/bin/llvm-readelf -l \
     packages/react-native/android/src/main/jniLibs/arm64-v8a/libddk_ffi.so | grep LOAD
   ```
-- **NDK 27.1.12297006 is pinned**, as `NDK_VERSION` in both `ci.yml` and
+- **NDK 28.2.13676358 is pinned**, as `NDK_VERSION` in both `ci.yml` and
   `.github/workflows/publish.yml`, and locally.
   It was `ANDROID_NDK_LATEST_HOME`, which tracks whatever the runner image ships
   (r29 as of this writing) and moves without warning — a release could be built by
   a toolchain nobody tested against. r27 is the first NDK to default to 16KB
   alignment; r28/r29 raised minimum API levels. Install the same one locally with
-  `sdkmanager --sdk_root="$HOME/Library/Android/sdk" --install "ndk;27.1.12297006"`
+  `sdkmanager --sdk_root="$HOME/Library/Android/sdk" --install "ndk;28.2.13676358"`
   so `just native build-android` reproduces CI.
 
   **Both workflows must `sdkmanager --install` it, never merely assert it is
@@ -573,17 +573,24 @@ together — bump them as a set, not individually:
 
 | | value | where |
 |---|---|---|
-| react-native | `0.80.0` | `packages/react-native/package.json` (devDep) + `examples/react-native/package.json` |
-| react | `19.1.0` | both |
-| @react-native-community/cli | `19.0.0` | `packages/react-native/package.json` (+ `-platform-android`/`-ios`) |
-| Node | `20` | `ci.yml` `NODE_VERSION` |
-| compileSdk / targetSdk | `35` | `examples/react-native/android/build.gradle` |
+| react-native | `0.89.1` | `packages/react-native/package.json` (devDep) + `examples/react-native/package.json` |
+| react | `19.3.0` | both |
+| @react-native-community/cli | `21.1.2` | `packages/react-native/package.json` (+ `-platform-android`/`-ios`) |
+| Node | `22` | `ci.yml` `NODE_VERSION`, `publish.yml` |
+| compileSdk / targetSdk | `37` | `examples/react-native/android/build.gradle` |
 | minSdk | `24` | same |
-| buildTools | `35.0.0` | same |
-| Kotlin | `2.1.20` | same |
-| NDK | `27.1.12297006` | same, plus `ci.yml` and `publish.yml` |
-| Gradle wrapper | `8.14.1` | `examples/react-native/android/gradle/wrapper/` |
+| buildTools | `37.0.0` | same |
+| Kotlin | `2.3.21` | same |
+| NDK | `28.2.13676358` | same, plus `ci.yml`, `publish.yml` and `scripts/turbo.mjs` |
+| Gradle wrapper | `9.4.1` | `examples/react-native/android/gradle/wrapper/` |
+| macOS runner | `macos-26` (RN needs Xcode 16.1+) | `ci.yml` |
 | iOS deployment target | `15.1` | `examples/react-native/ios/*.xcodeproj` (pods get it from RN) |
+
+**The minimum supported React Native is 0.88**, declared as ddk-rn's
+`react-native` peer range. Two things set it: 0.88 is the first release whose
+Hermes has `TextDecoder`, which bitcoinjs-lib 7 constructs when it loads (checked
+in the Hermes binaries of 0.80 to 0.89), and the first with scene lifecycle
+support, without which an app built with the iOS 27 SDK does not launch.
 
 Why this matters beyond version hygiene: **RN 0.76+ merged the native libraries
 into a single `libreactnative.so`**, and `packages/react-native/android/CMakeLists.txt` branches
@@ -598,26 +605,15 @@ unzip -p app-release.apk lib/x86_64/libbennyblader-ddk-rn.so > /tmp/l.so
 $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/*/bin/llvm-readelf -d /tmp/l.so | grep NEEDED
 ```
 
-Gotchas hit doing the 0.75 → 0.80 bump, all likely to recur:
-- RN 0.80 needs **Gradle ≥ 8.11.1**; the wrapper was on 8.8 and AGP refused to load.
-- `@react-native-community/cli` must move with RN. The stale `15.0.0-alpha.2` pin
-  failed bundling with `Invalid platform "android" selected. Available platforms
-  are: "native"` — an unhelpful message for a version mismatch.
-- `@react-native/eslint-config` 0.80 dropped `eslint-plugin-prettier` (it now ships
-  only `eslint-config-prettier`), so `plugins: ["prettier"]` has to be declared in
-  ddk-rn's `eslintConfig` or every file errors with "Definition for rule
-  'prettier/prettier' was not found".
-- RN 0.80's `pod install` writes `RCTNewArchEnabled` into `Info.plist`; new arch is
-  no longer driven only by the `RCT_NEW_ARCH_ENABLED` env var.
-- **`SoLoader.init(this, false)` must become
-  `SoLoader.init(this, OpenSourceMergedSoMapping)`** in the example's
-  `MainApplication.kt`. The merged `.so` is only half the 0.76 change: the old
-  two-arg call leaves SoLoader without the name mapping, so RN's own
-  `System.loadLibrary("react_featureflagsjni")` looks for a library that no
-  longer ships and the app dies on launch with `UnsatisfiedLinkError` before any
-  JS runs. **The readelf `NEEDED` check above does not catch this** — the native
-  linkage is correct either way; the failure is on the Java side. Only launching
-  the app finds it, which is what `just native e2e-android` is for.
+`android/app/build.gradle` sets `hermesCommand` because hermesc now lives in the
+`hermes-compiler` package, a dependency of react-native that pnpm does not put in
+the app's `node_modules`, the only place the Gradle plugin looks.
+
+To bump, apply the template diff for the two versions from
+[rn-diff-purge](https://react-native-community.github.io/upgrade-helper/) to
+`examples/react-native`, then launch the app on both platforms: a JavaScript
+global missing from Hermes, or a native library SoLoader cannot map, passes every
+build and only fails at launch.
 
 **`pod install` can die with `ArgumentError - pathname contains null byte`**
 (CocoaPods/CocoaPods#12798), intermittently, on the macOS runners and on any

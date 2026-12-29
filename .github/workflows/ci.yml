@@ -47,13 +47,13 @@ env:
   TURBO_TEAM: ${{ vars.TURBO_TEAM }}
   # Tied to the example's React Native release; see the environment table in
   # CLAUDE.md.
-  NODE_VERSION: "20"
+  NODE_VERSION: "22"
   # pnpm 10: pnpm-lock.yaml is lockfileVersion 9.0, which pnpm 8 cannot
   # read without rewriting it.
   PNPM_VERSION: "10.14.0"
   # Pinned to match publish.yml. ANDROID_NDK_LATEST_HOME tracks whatever the
   # runner image ships and would let CI drift from what releases are built with.
-  NDK_VERSION: "27.1.12297006"
+  NDK_VERSION: "28.2.13676358"
   # `curl | bash` installs whatever is newest, which is the same "moves without
   # warning" problem as the NDK. It is not only about flow behaviour: Maestro
   # reworded its schema error between 1.x ("Failed to parse file") and 2.x
@@ -274,7 +274,7 @@ jobs:
       matrix:
         include:
           - platform: ios
-            runner: macos-14
+            runner: macos-26
             rust-targets: aarch64-apple-ios,aarch64-apple-ios-sim
           - platform: android
             runner: ubuntu-latest
@@ -616,7 +616,7 @@ jobs:
       matrix:
         include:
           - platform: ios
-            runner: macos-14
+            runner: macos-26
           - platform: android
             runner: ubuntu-latest
     runs-on: ${{ matrix.runner }}
@@ -644,12 +644,12 @@ jobs:
       - name: Boot simulator and run Maestro
         if: matrix.platform == 'ios'
         env:
-          SIMULATOR_NAME: "iPhone 15"
+          SIMULATOR_NAME: "iPhone 17"
           # Maestro starts its XCUITest driver with `xcodebuild
           # test-without-building`, then polls a local port until the driver
           # answers. The default limit is 120s, and on this runner the driver
           # needs almost exactly that: the last green run came up at ~120s, and
-          # the next run — same workflow, same Maestro, only a newer macos-14
+          # the next run — same workflow, same Maestro, only a newer runner
           # image — timed out with "iOS driver not ready in time" before a
           # single flow started. The limit was always the problem, not the app;
           # Android passed both times. 5 minutes puts the driver start back
@@ -667,7 +667,7 @@ jobs:
           # "Simulator device failed to launch ddkrn.example
           #  (FBSOpenApplicationServiceErrorDomain, code=4)"
           # with no crash log, because the app simply was not on that device.
-          # The trailing " (" keeps "iPhone 15" from matching "iPhone 15 Pro".
+          # The trailing " (" keeps "iPhone 17" from matching "iPhone 17 Pro".
           UDID=$(xcrun simctl list devices available \
             | grep -E "^[[:space:]]+${SIMULATOR_NAME} \(" \
             | head -1 \
@@ -703,7 +703,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      # API 35 matches the example's targetSdkVersion.
+      # API 35 is the image the local AVD uses too; any at or above the example's
+      # minSdkVersion runs the app.
       # `google_apis` rather than `default` because Google ships x86_64 `default`
       # images only up to API 28.
       - name: Boot emulator and run Maestro

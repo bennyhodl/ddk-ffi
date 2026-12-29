@@ -24,6 +24,7 @@ import {
   Pressable,
   SafeAreaView,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   View,
@@ -488,7 +489,12 @@ function Field({
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#0b0f1a' },
+  // Android draws edge to edge, and SafeAreaView only insets on iOS.
+  safe: {
+    flex: 1,
+    backgroundColor: '#0b0f1a',
+    paddingTop: StatusBar.currentHeight,
+  },
   container: { padding: 20, gap: 16 },
   title: { fontSize: 32, fontWeight: '800', color: '#f2a900' },
   subtitle: { fontSize: 15, color: '#9aa4b2', marginBottom: 4 },

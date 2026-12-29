@@ -135,13 +135,13 @@ example-android:
 # changes — JS, Rust, or the generated bindings.
 
 # CI pins the same simulator; override with SIMULATOR_NAME=... for a local one.
-sim := env_var_or_default("SIMULATOR_NAME", "iPhone 15")
+sim := env_var_or_default("SIMULATOR_NAME", "iPhone 17")
 avd := env_var_or_default("AVD_NAME", "ddk-e2e")
 
 # Resolve {{sim}} to a UDID. `booted` is ambiguous the moment a second simulator
 # is up: simctl and Maestro each pick independently, which is exactly how CI came
 # to install the app onto one device and drive another, then report that the app
-# "failed to launch". The trailing " (" stops "iPhone 15" matching "iPhone 15 Pro".
+# "failed to launch". The trailing " (" stops "iPhone 17" matching "iPhone 17 Pro".
 _sim-udid:
   #!/usr/bin/env bash
   set -euo pipefail

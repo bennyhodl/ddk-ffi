@@ -18,7 +18,7 @@ const sdkHome =
   process.env.ANDROID_SDK_ROOT ||
   resolve(homedir(), "Library/Android/sdk");
 const ndkHome =
-  process.env.ANDROID_NDK_HOME || resolve(sdkHome, "ndk/27.1.12297006");
+  process.env.ANDROID_NDK_HOME || resolve(sdkHome, "ndk/28.2.13676358");
 const identity = {
   platform: process.platform,
   arch: process.arch,
