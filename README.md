@@ -20,7 +20,7 @@ Native package. `exports` conditions pick one at resolve time: Node gets native
 N-API bindings, browsers get WebAssembly.
 
 ```bash
-npm install @bennyblader/ddk
+npm install @bennyblader/ddk bitcoinjs-lib
 ```
 
 ```typescript
@@ -50,14 +50,14 @@ It replaces `@bennyblader/ddk-ts`.
 React Native bindings using UniFFI for mobile DLC applications.
 
 ```bash
-npm install @bennyblader/ddk-rn
+npm install @bennyblader/ddk-rn bitcoinjs-lib
 ```
 
 **Features:**
 
 - JSI-based high-performance bridge
 - iOS and Android support, shipped as a prebuilt XCFramework + JNI libraries
-- Requires the React Native new architecture; built and E2E-tested against RN 0.80
+- Requires React Native 0.88 or later; built and E2E-tested against 0.89
 - TurboModule optimizations
 
 [View package documentation →](./packages/react-native/README.md)
@@ -66,614 +66,295 @@ npm install @bennyblader/ddk-rn
 
 ## 🎯 The contract API
 
-The contract API runs the whole DLC lifecycle — offer, accept, fund, sign, settle,
-and splice — without a contract store.
+The whole DLC lifecycle — offer, accept, fund, sign, settle, and splice — with
+no contract store. Every transaction is rebuilt from the offer, accept and sign
+messages when it is needed, so the messages are all you have to keep.
 
-The library rebuilds transactions from the offer/accept/sign messages. Consumers
-own persistent contract records and key metadata. Signing functions take a
-`Signers` record, built once per wallet: the `ContractSignerProvider` that
-answers for the contract key, implemented by the app or by the built-in
-`ContractKeyProvider`, and the wallet that signs the party's funding inputs.
-DDK prepares the transactions, asks each for what it signs, and verifies the
-returned signatures.
+### Types
 
-Messages cross as their lightning TLV encoding — the same bytes node-dlc and
-bitcoin-abstraction-layer produce. PSBTs are BIP-174; final transactions are
-Bitcoin consensus serialization.
+Both packages expose the same functions and the same types.
+
+| In the API | In JavaScript |
+|---|---|
+| `Psbt`, `Transaction` | [bitcoinjs-lib](https://github.com/bitcoinjs/bitcoinjs-lib)'s own classes |
+| amounts | `bigint`, in satoshis |
+| txids | hex string, as `Transaction.getId()` returns |
+| messages, scripts, keys, signatures | `Uint8Array` |
+
+`bitcoinjs-lib` is a peer dependency (6.1.7 or later, or 7), so a `Psbt` this
+library returns is an instance of the class your app imports. Version 7 is the
+better fit: its amounts are `bigint` and its scripts `Uint8Array`, as here. With
+version 6, wrap a script this library returns in a `Buffer` and convert
+bitcoinjs-lib's `number` amounts.
+
+Messages are the lightning TLV encoding: the same bytes node-dlc produces. In
+Node a `Buffer` is a `Uint8Array`, so it can be passed anywhere bytes are taken.
 
 ### Lifecycle
 
 ```
       offerer                                             acceptor
          │                                                   │
-  createOffer ─────────────── OfferDlc ──────────────▶  validateOffer
+  createOffer ────────────────  offer  ──────────────▶ acceptOffer
          │                                                   │
-         │                                              acceptOffer
-         │                                                   │
-  validateAccept ◀─────────── AcceptDlc ───────────────── (+ funding PSBT)
-         │                                                   │
-  sign own funding inputs                                    │
-  signAccept  ─────────────── SignDlc ──────────────────▶ validateSign
-         │                                                   │
-         │                                              finalizeSign
-         │                                                   │
-         └──────────── signed funding transaction ───────────┘
-                                  │
-              ┌───────────────────┴───────────────────┐
-     contractCetTransaction                contractRefundTransaction
-   (oracles attested → pays                (locktime passed → returns
-    the attested outcome)                    each party its collateral)
+  signAccept  ◀───────────────  accept ──────────────────────┘
+         │
+         └────────────────────   sign  ──────────────▶ finalizeSign
+                                                             │
+                                               signed funding transaction
+                                                             │
+                              ┌──────────────────────────────┴───────┐
+                          settleCet                            settleRefund
+                 (the oracles attested → pays            (the locktime passed →
+                  the attested outcome)                   returns each collateral)
 ```
 
-Each party's wallet signs its own funding inputs on the shared PSBT inside
-`signAccept` (the offerer) and `finalizeSign` (the acceptor). The wallet is
-anything that speaks BIP-174, or the built-in `DescriptorWallet` over a private
-output descriptor.
-
-Settlement needs no key. Both halves of the 2-of-2 are in the messages: the
-refund signatures in the clear, and the CET signatures as adaptor signatures
-that the oracle's attestation decrypts. Either party builds the same transaction
-from the three messages.
-
-### Walkthrough
-
-Both packages expose these as free functions with identical names and argument
-order, and both represent bytes as `Uint8Array`. In Node a `Buffer` is a
-`Uint8Array`, so it can be passed anywhere bytes are taken.
+Each step verifies the message it is given before it signs anything.
 
 ```typescript
 import {
   ContractKeyProvider,
-  DescriptorWallet,
   Signers,
-  Party,
-  chainHashFromNetwork,
-  fundingInput,
-  createOffer,
-  validateOffer,
   acceptOffer,
-  validateAccept,
-  signAccept,
-  validateSign,
+  chainHashFromNetwork,
+  createOffer,
   finalizeSign,
-  computeContractId,
+  fundingInput,
   offerTemporaryContractId,
-  contractCetTransaction,
-  contractRefundTransaction,
+  settleCet,
+  settleRefund,
+  signAccept,
 } from '@bennyblader/ddk'; // or '@bennyblader/ddk-rn'
+import { Transaction } from 'bitcoinjs-lib';
 
-// Keys stay in Rust. Only the funding pubkey comes out.
-const offererKeys = ContractKeyProvider.fromDescriptor(OFFERER_DESCRIPTOR);
-const acceptorKeys = ContractKeyProvider.fromMnemonic(
-  ACCEPTOR_MNEMONIC,
-  undefined,
-  'regtest'
-);
-// What each party signs with, built once per wallet: its contract keys and
-// the wallet that signs its funding inputs.
-const offererSigners = new Signers(offererKeys).withWallet(
-  new DescriptorWallet(OFFERER_DESCRIPTOR)
-);
-// acceptorWallet is any FundingWallet; a party that funds nothing skips withWallet.
-const acceptorSigners = new Signers(acceptorKeys).withWallet(acceptorWallet);
-
-const offerTempId = Buffer.alloc(32, 1); // 32 bytes, chosen by the offerer
+// What each party signs with, built once per wallet: its contract keys, and
+// the wallet that signs its coins. A party that funds nothing needs no wallet.
+const offererKeys = ContractKeyProvider.fromMnemonic(OFFERER_MNEMONIC, undefined, 'regtest');
+const acceptorKeys = ContractKeyProvider.fromMnemonic(ACCEPTOR_MNEMONIC, undefined, 'regtest');
+const offererSigners = new Signers(offererKeys).withWallet({
+  signFundingPsbt: async (psbt) => psbt.signAllInputs(coinKey),
+});
+const acceptorSigners = new Signers(acceptorKeys);
 
 // 1. Offer
+const temporaryContractId = crypto.getRandomValues(new Uint8Array(32));
 const offer = createOffer({
   chainHash: chainHashFromNetwork('regtest'),
-  temporaryContractId: offerTempId,
-  contractInfo: CONTRACT_INFO, // wire-encoded ContractInfo
-  offerCollateralSats: 50_000n,
+  temporaryContractId,
+  contractInfo: CONTRACT_INFO,
+  offerCollateralSats: 100_000n,
   party: {
-    fundingPubkey: offererKeys.fundingPubkey(offerTempId),
-    fundingInputs: [
-      fundingInput(PREV_TX, 0, 100n, 0xffffffff, 108, Buffer.alloc(0)),
-    ],
-    payoutSpk: OFFERER_SPK,
-    changeSpk: OFFERER_SPK,
+    fundingPubkey: offererKeys.fundingPubkey(temporaryContractId),
+    fundingInputs: [fundingInput({ previousTransaction: Transaction.fromHex(COIN_TX), vout: 0 })],
+    payoutSpk: OFFERER_SCRIPT,
+    changeSpk: OFFERER_SCRIPT,
   },
   feeRatePerVb: 2n,
   cetLocktime: 0,
-  refundLocktime: 1_700_000_000,
+  refundLocktime: 1_900_000_000,
   contractFlags: 0,
 });
 
-// 2. Accept — returns the AcceptDlc, the unsigned transactions, and the funding PSBT
-validateOffer(offer, 0, 4_294_967_295, BigInt(Math.floor(Date.now() / 1000)));
-const accepted = acceptOffer(
+// 2. Accept. Both parties derive their key from the offer's temporary id.
+const { accept, contractId, transactions } = acceptOffer(
   offer,
   {
     party: {
-      // Both parties derive their key from the offer's temporary id.
       fundingPubkey: acceptorKeys.fundingPubkey(offerTemporaryContractId(offer)),
-      fundingInputs: [/* the acceptor's UTXOs */],
-      payoutSpk: ACCEPTOR_SPK,
-      changeSpk: ACCEPTOR_SPK,
+      fundingInputs: [],
+      payoutSpk: ACCEPTOR_SCRIPT,
+      changeSpk: ACCEPTOR_SCRIPT,
     },
     minTimeoutInterval: 0,
     maxTimeoutInterval: 4_294_967_295,
-    nowUnix: BigInt(Math.floor(Date.now() / 1000)), // the acceptor's clock
+    nowUnix: BigInt(Math.floor(Date.now() / 1000)),
   },
   acceptorSigners
 );
 
-// 3. Sign — the offerer's wallet signs its funding inputs and its contract key
-//    signs the refund and CETs; the sign message carries its half
-validateAccept(offer, accepted.accept);
-const signed = await signAccept(offer, accepted.accept, offererSigners);
+// 3. Sign, then 4. finalize
+const { sign } = await signAccept(offer, accept, offererSigners);
+const fundingTx = await finalizeSign(offer, accept, sign, acceptorSigners);
+broadcast(fundingTx.toHex());
 
-// 4. Finalize — the acceptor's wallet signs its funding inputs; out comes the
-//    fully signed funding transaction
-validateSign(offer, accepted.accept, signed.sign);
-const fundingTx = await finalizeSign(offer, accepted.accept, signed.sign, acceptorSigners);
-
-const contractId = computeContractId(offer, accepted.accept); // the funded contract's id
-
-// 5. Settle — a CET once the oracles attest…
-const cet = contractCetTransaction(offer, accepted.accept, signed.sign, [
-  { oracleIndex: 0, attestation: ATTESTATION },
-]);
-
-// …or the refund once refundLocktime passes
-const refund = contractRefundTransaction(offer, accepted.accept, signed.sign);
+// 5. Settle: a CET once the oracles attest, or the refund once its locktime passes
+const cet = settleCet(offer, accept, sign, [{ oracleIndex: 0, attestation: ATTESTATION }]);
+const refund = settleRefund(offer, accept, sign);
 ```
 
-Runnable versions of exactly this flow:
+Settling needs no key. Both halves of the 2-of-2 are already in the messages:
+the refund signatures in the clear, and the CET signatures as adaptor signatures
+that the attestation decrypts. Either party builds the same transaction.
 
-- `examples/node/src/contract.ts` — `pnpm contract`
-- `examples/react-native/src/App.tsx` — the on-device demo the Maestro E2E drives
+`transactions` holds the unsigned `fund`, `cets` and `refund`, and names the
+output they spend: `fundTxid`, `fundVout` and `fundValue`.
+
+Runnable versions: `examples/node/src/contract.ts` (`pnpm contract`) and, on
+device, `examples/react-native/src/App.tsx`.
 
 ### Signers
 
-`acceptOffer`, `signAccept` and `finalizeSign` take one `Signers` object. It
-holds nothing about any contract, so build it once per wallet:
-
 ```typescript
-class Signers {
-  constructor(contractKeys: ContractSignerProvider); // the contract funding key
-  withWallet(wallet: FundingWallet): Signers;        // the party's funding inputs; skip it if it funds nothing
-}
-interface FundingWallet {
-  // Sign and finalize the inputs you own in this BIP-174 PSBT; leave the rest.
-  signFundingPsbt(psbt: Uint8Array): Promise<Uint8Array>;
-}
-```
-
-Every key is found from the messages: the refund and CETs use the party's
-funding key, a splice input uses the previous contract's, and the wallet
-recognises its inputs by script. The library builds the funding PSBT, hands it
-to the wallet at the step that needs it (`signAccept` for the offerer,
-`finalizeSign` for the acceptor) and verifies what comes back. `FundingWallet`
-is one async method, so the wallet that holds the coins signs them: a bdk
-wallet's `sign`, a node's `walletprocesspsbt`. Those two lifecycle calls are
-therefore async; `acceptOffer` never asks the wallet and stays synchronous.
-
-```typescript
-const signers = new Signers(contractKeys).withWallet({
-  async signFundingPsbt(bytes) {
-    const psbt = new PartiallySignedTransaction(toBase64(bytes));
-    await bdkWallet.sign(psbt);
-    return fromBase64(await psbt.serialize());
-  },
-});
-```
-
-The built-in `DescriptorWallet` signs from a private `wpkh()` or `sh(wpkh())`
-descriptor, trying wildcard indexes up to a lookahead (1000 by default) to find
-its inputs. It is for tests and scripts that have a descriptor and no wallet.
-`createFundingPsbt` remains for a wallet that signs outside these calls.
-
-A contract-key signer that answers later, in another process, goes through the
-external signing API below.
-
-#### Contract keys
-
-`contractKeys` is asked for a key by a `ContractKeyRequest`, whose every field
-the library reads from the messages:
-
-```typescript
-interface ContractSignerProvider {
-  getSigner(key: ContractKeyRequest): ContractSigner;
-}
-interface ContractKeyRequest {
-  fundingPubkey: Uint8Array;        // the key that must sign, as published in the offer or accept
-  temporaryContractId: Uint8Array;  // the offer's; for a splice input, recovered from the input
-  contractId: Uint8Array;           // fund txid ⊕ temporary id ⊕ output index
-}
-interface ContractSigner {
-  signEcdsa(sighash: Uint8Array): Uint8Array; // 64-byte compact signature
-  signAdaptor(sighash: Uint8Array, adaptorPoint: Uint8Array): Uint8Array; // 162 bytes
-}
-```
-
-The built-in `ContractKeyProvider` is one such provider, with nothing stored.
-Both parties derive their key for a contract from the offer's temporary id, as
-ddk-manager does: the offerer chooses the id, the acceptor reads it from the
-offer. `getSigner` derives the key the request names and checks it reproduces
-the published public key, trying DDK's older derivation scheme when the current
-one does not. So a provider built from the seed signs in any process, with no
-registration and nothing to restore. All four constructors remain available:
-`fromMnemonic`, `fromSeed`, `fromXprv`, and `fromDescriptor`; `fromDescriptor`
-uses the descriptor's extended private key, not its BIP84 path.
-
-```typescript
-const keys = ContractKeyProvider.fromMnemonic(mnemonic, passphrase, network);
-// Offerer: publish the key for the id it chose.
-const offerPubkey = keys.fundingPubkey(temporaryContractId);
-// Acceptor: publish the key for the id the offer carries.
-const acceptPubkey = keys.fundingPubkey(offerTemporaryContractId(offer));
-// Signing, in this process or any later one, needs nothing else:
-const signed = await signAccept(offer, accept, new Signers(keys).withWallet(wallet));
-```
-
-A consumer provider resolves the same request its own way, and can delegate
-DDK-derived keys to the built-in provider:
-
-```typescript
-const signers: ContractSignerProvider = {
-  getSigner(key) {
-    const stored = contracts.findByContractId(key.contractId);
-    if (stored?.legacyPath) return legacyWallet.signerForPath(stored.legacyPath);
-    return keys.getSigner(key);
-  },
-};
-```
-
-`PrivateKeySigner.fromSecretKey` is available when the consumer derives a local
-legacy key and wants Rust to perform ECDSA/adaptor signing. It imports a 32-byte
-secret and exposes `publicKey`, `signEcdsa`, and `signAdaptor`. A consumer may
-instead implement those methods without importing a private key into Rust.
-
-Contract-key callbacks are synchronous. Preload the metadata needed for
-lookup; use the external signing API for signers that need network access or
-user approval. Settlement takes no signer.
-
-### Splicing
-
-A splice is an ordinary offer containing a DLC funding input. Add wallet inputs
-to contribute collateral, or reduce the successor's collateral to withdraw it.
-
-```typescript
-const spliceInput = createDlcSpliceInput(
-  prevOffer, prevAccept, prevSign,
-  Party.Offer, // the new offerer's side in the previous contract
-  200n,
-);
-// Put spliceInput and any additional wallet inputs in offerParams.party.fundingInputs.
-const offer = createOffer(offerParams);
-const accepted = acceptOffer(offer, acceptParams, acceptorSigners);
-const signed = await signAccept(offer, accepted.accept, offererSigners);
-const fundingTx = await finalizeSign(offer, accepted.accept, signed.sign, acceptorSigners);
-```
-
-Signing reads each DLC input's previous contract ID and required funding public
-key from the offer and calls `contractKeys`; the wallet is only asked about the
-wallet inputs. No previous-contract list or previous temporary ID is passed to
-lifecycle functions. `splicedContractIds(offer)` remains
-available for inspection. The previous sign message lets `createDlcSpliceInput`
-rebuild contracts created under the old fee rule.
-
-### External signing
-
-Prepare transactions, ask the consumer's external signer for signatures, then
-complete the message. Enum contracts are supported; preparing a numeric contract
-returns `ContractError.Unsupported` in both the provider and external flows.
-
-```typescript
-// Acceptor: omitted output serial IDs are chosen once during preparation.
-const preparedAccept = prepareAcceptOffer(offer, acceptParams);
-// Persist preparedAccept.context while approval is pending. It contains
-// offer/accept bytes, including the chosen serial IDs, and no private keys.
-const acceptResponse = await custody.sign(preparedAccept.request);
-const accepted = completeAcceptOffer(preparedAccept.context, acceptResponse.contract);
-
-// Offerer
-const preparedSign = prepareSignAccept(offer, accepted.accept);
-const signResponse = await custody.sign(preparedSign.request);
-const signed = completeSignAccept(preparedSign.context, {
-  contract: signResponse.contract,
-  signedFundingPsbt: offererSignedPsbt,
-  dlcInputSignatures: signResponse.dlcInputSignatures,
-});
-
-// Acceptor: once the offerer's sign message verifies, sign its half of each
-// spliced input. Empty dlcInputs means the unsigned funding PSBT is enough.
-const finalizeRequest = prepareFinalizeSign(offer, accepted.accept, signed.sign);
-const fundingTx = finalizeSignWithSignatures(
-  offer, accepted.accept, signed.sign, acceptorSignedPsbt,
-  await custody.signSplice(finalizeRequest),
-);
-```
-
-A request includes refund/CET PSBTs, each CET's adaptor point, and the funding
-PSBT. Its `splice.dlcInputs` entries contain `{ inputIndex, key }`, with the
-required funding public key and previous contract ID. DDK derives this
-information from the messages; the custody adapter maps keys to its own signer
-identities. The accept request lists the acceptor's splice halves too, so a
-signer may produce them at either step.
-
-Contract and splice signatures are verified before completion. Wallet inputs
-must carry finalized witnesses in the funding PSBT. Refund and splice signatures
-are 64-byte compact ECDSA with SIGHASH_ALL; adaptor signatures are 162 bytes in
-request order. The consumer adapter handles the custody service's encodings.
-
-### Validation and inspection
-
-The lifecycle functions validate internally, but each check is also exposed
-standalone so a stored or received message can be verified on its own:
-
-| Function | Checks |
-|---|---|
-| `validateOffer(offer, minTimeout, maxTimeout, nowUnix)` | protocol version, funding inputs, fee rate, collateral, oracle timeouts, oracle event not yet matured |
-| `validateAccept(offer, accept)` | the acceptor's CET adaptor signatures and refund signature |
-| `validateSign(offer, accept, sign)` | the offerer's CET adaptor signatures and refund signature |
-| `computeContractId(offer, accept)` | — returns the funded contract's 32-byte id |
-| `offerTemporaryContractId(offer)` | — returns the offer's 32-byte temporary id, which both parties derive their keys from |
-| `contractInfoPayouts(contractInfo)` | — returns the payout table for display |
-| `dlcTransactionsFromMessages(offer, accept)` | — rebuilds the unsigned fund/CET/refund transactions |
-
-`contractInfoPayouts` handles both contract shapes: enum contracts yield one row
-per labeled `outcome`, numeric contracts yield one row per inclusive
-`[rangeStart, rangeEnd]` that shares a payout (`isEnum` says which).
-
-### Errors
-
-Contract functions throw `ContractError`, whose variants are typed rather than
-stringly: `InvalidOffer`, `InvalidAccept`, `InvalidSign`, `InvalidFundingInput`,
-`PsbtMismatch`, `MissingFinalizedInput`, `UnsupportedScriptType`,
-`InvalidAttestation`, `NoMatchingOutcome`, `Descriptor`, `Wallet`, `Bip32`,
-`Dlc`, `Key`, `Serialization`, `InvalidNetwork`, `InvalidLength`.
-
-Two worth calling out: a forged or misindexed attestation fails with
-`InvalidAttestation` (attestations are verified against the announcements they
-claim to come from), and an attested outcome no CET covers fails with
-`NoMatchingOutcome`.
-
-Both packages throw UniFFI's tagged union: switch on `error.tag`, with any
-payload (e.g. `{ message }`, `{ inputIndex }`) under `error.inner`. The same
-holds for the transaction API's `DLCError`.
-
-## 🔧 Transaction API
-
-The lower-level primitives remain available for building DLC transactions
-directly, without the message-driven flow.
-
-### `version(): string`
-
-Returns the version of the DDK library.
-
-### Transaction construction
-
-| Function | Purpose |
-|---|---|
-| `createDlcTransactions(outcomes, localParams, remoteParams, refundLocktime, feeRate, fundLockTime, cetLockTime, fundOutputSerialId, contractFlags)` | the complete set: funding, CETs, refund |
-| `createSplicedDlcTransactions(…)` | the same, for a contract spending a prior DLC output |
-| `createFundTxLockingScript(localFundPubkey, remoteFundPubkey)` | the 2-of-2 multisig locking script |
-| `createCet(localOutput, localPayoutSerialId, remoteOutput, remotePayoutSerialId, fundTxId, fundVout, lockTime)` | one CET |
-| `createCets(fundTxId, fundVout, localFinalScriptPubkey, remoteFinalScriptPubkey, outcomes, lockTime, localSerialId, remoteSerialId)` | a CET per outcome |
-| `createRefundTransaction(localFinalScriptPubkey, remoteFinalScriptPubkey, localAmount, remoteAmount, lockTime, fundTxId, fundVout)` | the refund transaction |
-
-### Signing & verification
-
-`createCetAdaptorSigsFromOracleInfo`, `createCetAdaptorSigsFromPoints`,
-`createCetAdaptorPointsFromOracleInfo`, `verifyCetAdaptorSigsFromOracleInfo`,
-`extractEcdsaSignatureFromOracleSignatures`, plus the per-transaction operations
-listed below.
-
-### Keys
-
-`convertMnemonicToSeed`, `createExtkeyFromSeed`, `createExtkeyFromParentPath`,
-`createXprivFromParentPath`, `getPubkeyFromExtkey`, `getXpubFromXpriv`.
-
-### Record methods
-
-A dozen operations are **methods on a record** rather than free functions,
-because that is how `ddk-ffi` declares them. They are identical in both packages,
-and the receiver is the first argument:
-
-| | |
-|---|---|
-| `TxOutput.isDust(output)` | `Transaction.signFundInput(tx, …)` |
-| `PartyParams.changeOutputAndFees(params, feeRate)` | `Transaction.signMultiSigInput(tx, …)` |
-| `AdaptorSignature.verifyFromOracleInfo(sig, …)` | `Transaction.signCet(cet, …)` |
-| `Transaction.addSignature(tx, …)` | `Transaction.cetAdaptorSignatureFromOracleInfo(cet, …)` |
-| `Transaction.verifyFundSignature(tx, …)` | `Transaction.cetAdaptorSignatureInputs(cet, …)` |
-| `Transaction.rawFundingInputSignature(tx, …)` | `Transaction.cetSighash(cet, …)` |
-
-Everything under the contract API, and every function listed above it, is a free
-function in both.
-
-### Type definitions
-
-```typescript
-// Contract API
-interface CreateOfferParams {
-  chainHash: Bytes;
-  temporaryContractId?: Bytes; // random when omitted
-  contractInfo: Bytes; // wire-encoded ContractInfo
-  offerCollateralSats: bigint;
-  party: ContractPartyParams;
-  fundOutputSerialId?: bigint;
-  feeRatePerVb: bigint;
-  cetLocktime: number;
-  refundLocktime: number;
-  contractFlags: number; // 0 unless a protocol extension requires otherwise
-}
-
-interface ContractPartyParams {
-  fundingPubkey: Bytes; // 33-byte compressed
-  fundingInputs: Bytes[]; // each a wire-encoded FundingInput
-  payoutSpk: Bytes;
-  payoutSerialId?: bigint;
-  changeSpk: Bytes;
-  changeSerialId?: bigint;
-}
-
-interface AcceptOfferParams {
-  party: ContractPartyParams;
-  minTimeoutInterval: number;
-  maxTimeoutInterval: number;
-  nowUnix: bigint; // the acceptor's clock, unix seconds; a matured oracle event is rejected
-}
-
-interface AcceptResult {
-  accept: Bytes; // wire-encoded AcceptDlc
-  transactions: DlcTransactions;
-  fundingPsbt: Bytes; // BIP-174
-}
-
-interface SignResult {
-  sign: Bytes; // wire-encoded SignDlc
-  transactions: DlcTransactions;
-}
-
-interface SigningRequest {
-  key: ContractKeyRequest; // the key every refund and CET signature verifies against
-  refundPsbt: Bytes;
-  cets: CetSigningRequest[]; // one per adaptor signature, in return order
-  splice: SpliceSigningRequest; // this party's halves of the spliced inputs
-}
-
-interface SpliceSigningRequest {
-  // also what prepareFinalizeSign returns
-  fundingPsbt: Bytes; // DLC inputs carry witness_utxo + witness_script
-  dlcInputs: { inputIndex: number; key: ContractKeyRequest }[];
-}
-
-interface CetSigningRequest {
-  psbt: Bytes;
-  adaptorPoint: Bytes; // 33 bytes
-}
-
-interface ContractSignatures {
-  refundSignature: Bytes; // 64-byte compact ECDSA, SIGHASH_ALL
-  cetAdaptorSignatures: Bytes[]; // 162 bytes each
-}
-
-interface DlcInputSignature {
-  inputIndex: number;
-  signature: Bytes; // 64-byte compact ECDSA, SIGHASH_ALL
-}
-
-interface OracleAttestationRef {
-  oracleIndex: number; // position in the contract info's announcements
-  attestation: Bytes; // wire-encoded OracleAttestation
-}
-
 class Signers {
   constructor(contractKeys: ContractSignerProvider);
   withWallet(wallet: FundingWallet): Signers;
 }
-
 interface FundingWallet {
-  signFundingPsbt(psbt: Bytes): Promise<Bytes>; // BIP-174 in, BIP-174 with this wallet's inputs finalized out
-}
-
-interface ContractPayouts {
-  totalCollateralSats: bigint;
-  isEnum: boolean;
-  rows: PayoutRow[];
-}
-
-interface PayoutRow {
-  outcome?: string; // enum contracts
-  rangeStart?: bigint; // numeric contracts
-  rangeEnd?: bigint;
-  offerPayoutSats: bigint;
-  acceptPayoutSats: bigint;
-}
-
-enum Party {
-  Offer,
-  Accept,
-}
-
-// Transaction API
-interface Transaction {
-  version: number;
-  lockTime: number;
-  inputs: TxInput[];
-  outputs: TxOutput[];
-  rawBytes: Bytes;
-}
-
-interface TxOutput {
-  value: bigint;
-  scriptPubkey: Bytes;
-}
-
-interface TxInput {
-  txid: string;
-  vout: number;
-  scriptSig: Bytes;
-  sequence: number;
-  witness: Bytes[];
-}
-
-interface TxInputInfo {
-  txid: string;
-  vout: number;
-  scriptSig: Bytes;
-  maxWitnessLength: number;
-  serialId: bigint;
-}
-
-interface Payout {
-  offer: bigint;
-  accept: bigint;
-}
-
-interface PartyParams {
-  fundPubkey: Bytes;
-  changeScriptPubkey: Bytes;
-  changeSerialId: bigint;
-  payoutScriptPubkey: Bytes;
-  payoutSerialId: bigint;
-  inputs: TxInputInfo[];
-  inputAmount: bigint;
-  collateral: bigint;
-  dlcInputs: DlcInputInfo[];
-}
-
-interface DlcInputInfo {
-  fundTx: Transaction;
-  fundVout: number;
-  localFundPubkey: Bytes;
-  remoteFundPubkey: Bytes;
-  fundAmount: bigint;
-  maxWitnessLen: number;
-  inputSerialId: bigint;
-  contractId: Bytes;
-}
-
-interface DlcTransactions {
-  fund: Transaction;
-  cets: Transaction[];
-  refund: Transaction;
-  fundingWitnessScript: Bytes;
-}
-
-interface OracleInfo {
-  publicKey: Bytes;
-  nonces: Bytes[];
-}
-
-interface AdaptorSignature {
-  signature: Bytes;
-  proof: Bytes;
-}
-
-interface ChangeOutputAndFees {
-  changeOutput: TxOutput;
-  fundFee: bigint;
-  cetFee: bigint;
+  // Sign the inputs you own and return the PSBT; leave the rest.
+  signFundingPsbt(psbt: Psbt): Promise<Psbt>;
 }
 ```
 
-`Bytes` is `Uint8Array` in both packages. A Node `Buffer` is a `Uint8Array`, so
-`@bennyblader/ddk` takes one anywhere bytes are expected; returns are plain `Uint8Array`,
-and `Buffer.from(b.buffer, b.byteOffset, b.byteLength)` re-wraps one zero-copy.
+`Signers` holds nothing about any contract: every key and coin is found from the
+messages. The library hands the funding PSBT to the wallet at the step that
+needs it and verifies what comes back. `signInput` is enough; finalizing is
+optional.
+
+A wallet that is not bitcoinjs-lib converts through base64, as bdk does:
+
+```typescript
+signFundingPsbt: async (psbt) => {
+  const bdkPsbt = new BdkPsbt(psbt.toBase64());
+  bdkWallet.sign(bdkPsbt);
+  return Psbt.fromBase64(bdkPsbt.serialize());
+};
+```
+
+A coin must be P2WPKH, P2SH-P2WPKH or a Taproot key-path spend. Those are the
+witnesses that can be verified, and one that cannot is refused.
+
+The built-in `DescriptorWallet` signs from a private `wpkh()` or `sh(wpkh())`
+descriptor. It is for tests and scripts that have a descriptor and no wallet.
+
+#### Contract keys
+
+`ContractKeyProvider` derives a key per contract from a mnemonic, seed, xprv or
+descriptor. It stores nothing, so one built from the same seed can sign in any
+process. Secret keys stay in Rust.
+
+To resolve keys yourself, implement `ContractSignerProvider`. Every field of the
+request is read from the messages, and DDK-derived keys can be delegated back:
+
+```typescript
+const contractKeys: ContractSignerProvider = {
+  getSigner(key) {
+    const stored = contracts.findById(key.contractId);
+    return stored?.legacyKey
+      ? PrivateKeySigner.fromSecretKey(stored.legacyKey)
+      : keys.getSigner(key);
+  },
+};
+```
+
+These callbacks are synchronous. A signer that needs the network or a person's
+approval uses the calls below.
+
+### Keys held somewhere else
+
+For a vault, a hardware wallet or another device, each step that signs is split
+in two: a request that says exactly what to sign, and a completion that verifies
+the signatures and builds the message.
+
+```typescript
+// Acceptor
+validateOffer(offer, minTimeoutInterval, maxTimeoutInterval, nowUnix);
+const accepting = acceptRequest(offer, party);
+const { accept } = completeAccept(
+  offer,
+  accepting.party, // `party` with its serial ids drawn: store this one
+  await vault.sign(accepting.contract),
+  accepting.funding.psbt
+);
+
+// Offerer
+const signing = signRequest(offer, accept);
+const { sign } = completeSign(
+  offer,
+  accept,
+  await vault.sign(signing.contract),
+  await wallet.sign(signing.funding.psbt)
+);
+
+// Acceptor
+const finalizing = finalizeRequest(offer, accept, sign);
+const fundingTx = completeFinalize(offer, accept, sign, await wallet.sign(finalizing.psbt));
+```
+
+Nothing has to stay in memory between the halves. Completion makes the request
+again from its arguments, so approval can take a day, or finish on another
+device.
+
+A `contract` request holds the `refund` and `cets` as PSBTs, and the
+`adaptorPoints` to encrypt each CET signature to, as `{ cetIndex, point }`. The
+answer is a 64-byte compact refund signature and one 162-byte adaptor signature
+per point. With the key in hand, `signContract(request, secretKey)` makes both.
+
+A `funding` request lists the `walletInputs` and `spliceInputs` this party signs.
+Both come back on the PSBT: `psbt.signInput(inputIndex, key)` either way. The
+accept request already carries the acceptor's, so a signer that works in one
+batch can sign them there; pass the result's `fundingPsbt` to `completeFinalize`.
+
+### Splicing
+
+A splice is an ordinary offer with a previous contract among its funding inputs.
+Add wallet inputs to put collateral in, or make the new contract smaller to take
+it out.
+
+```typescript
+const splice = createDlcSpliceInput(prevOffer, prevAccept, prevSign, Party.Offer);
+const offer = createOffer({ ...params, party: { ...party, fundingInputs: [splice, extraCoin] } });
+```
+
+`Party.Offer` is the side the new offerer was on in the previous contract. From
+there it signs and settles like any other: the previous contract's keys are
+found from the splice input. `splicedContractIds(offer)` says which contracts an
+offer spends.
+
+### Checking and reading messages
+
+| Function | |
+|---|---|
+| `validateOffer(offer, minTimeout, maxTimeout, nowUnix)` | structure, fee rate, collateral, oracle timeouts, and that no oracle event has matured |
+| `validateAccept(offer, accept)` | the acceptor's refund and adaptor signatures |
+| `verifyContract(offer, accept, sign)` | every signature in all three messages; returns `{ contractId, transactions }` |
+| `contractTransactions(offer, accept, sign?)` | the transactions, without checking signatures. Pass `sign` when there is one |
+| `computeContractId(offer, accept)` | the contract's 32-byte id |
+| `offerTemporaryContractId(offer)` | the offer's temporary id |
+| `contractInfoPayouts(contractInfo)` | the payout table: a row per labeled outcome, or per range of a numeric contract |
+
+An offer that redirects the acceptor's payout to a third party, through a
+payout-override record, is refused with `Unsupported`.
+
+### Just the pieces
+
+For a caller that builds the rest itself. `examples/node/src/index.ts` runs these.
+
+| Function | |
+|---|---|
+| `cetAdaptorPoints(offer)` | the point each adaptor signature is encrypted to, as `{ cetIndex, point }[]` |
+| `signCetAdaptors({ cets, points, fundingWitnessScript, fundValue }, secretKey)` | one adaptor signature per point |
+| `verifyCetAdaptors({ … }, publicKey, signatures)` | throws unless there is exactly one valid signature per point |
+| `decryptAdaptorSignature(signature, oracleSignatures)` | the ECDSA signature an attestation unlocks |
+| `buildDlcTransactions(params)` | the funding transaction, CETs and refund, from each party's coins and scripts. Splices when a party has `dlcInputs` |
+
+Keys: `convertMnemonicToSeed`, `createExtkeyFromSeed`,
+`createExtkeyFromParentPath`, `getPubkeyFromExtkey`, `getXpubFromXpriv`.
+
+### Errors
+
+Every function throws `ContractError`. Switch on `error.tag`; any detail is under
+`error.inner`, and `String(error)` is the readable message.
+
+```typescript
+try {
+  settleCet(offer, accept, sign, attestations);
+} catch (error) {
+  if (ContractError.NoMatchingOutcome.instanceOf(error)) return; // not our event
+  console.error(String(error)); // "invalid attestation: …"
+}
+```
+
+`error.message` holds only the variant's name; that is how the generator builds it.
 
 ## 🏗️ Architecture
 
@@ -712,7 +393,7 @@ That leaves one thing worth checking rather than three:
 - Node.js 20+
 - pnpm
 - Just (`cargo install just`)
-- Android: `cargo install cargo-ndk --locked` and NDK 27.1.12297006
+- Android: `cargo install cargo-ndk --locked` and NDK 28.2.13676358
 - The binding generator is installed by `pnpm install` at the root lockfile version.
 
 ### Project Structure

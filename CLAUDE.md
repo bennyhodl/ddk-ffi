@@ -17,7 +17,7 @@ The project consists of three components, but only ONE of them has Rust in it:
 
 The architecture follows this flow:
 
-1. Rust code defines records, functions, methods, and errors in `ffi/src/lib.rs`,
+1. Rust code defines records, functions, methods, and errors in `ffi/src/`,
    annotated with UniFFI proc-macros (`#[derive(uniffi::Record)]`,
    `#[derive(uniffi::Error)]`/`Enum`, `#[uniffi::export]`). The crate calls
    `uniffi::setup_scaffolding!()` — there is no `.udl` file (it was fully migrated
@@ -78,7 +78,7 @@ This project uses `just` as the primary build orchestrator. All build commands s
 
 ## Development Workflow
 
-1. **Modify Rust Code**: Edit `ffi/src/lib.rs`. Annotate new types with
+1. **Modify Rust Code**: Edit the module that owns it in `ffi/src/` (`lib.rs` lists them). Annotate new types with
    `#[derive(uniffi::Record)]` / `#[derive(uniffi::Enum)]` / `#[derive(uniffi::Error)]`,
    and exported functions/methods with `#[uniffi::export]`. No `.udl` to update.
 2. **Generate Bindings**: Run `just build node`, `just build browser`, and `just generate-react-native` to regenerate all bindings
@@ -92,7 +92,9 @@ This project uses `just` as the primary build orchestrator. All build commands s
 
 ### Rust FFI Layer
 
-- `ffi/src/lib.rs`: Core Rust implementation + UniFFI proc-macro annotations (single source of truth; no `.udl`)
+- `ffi/src/`: Core Rust implementation + UniFFI proc-macro annotations (single source of truth; no `.udl`).
+  `contract` (in-process lifecycle, checks), `external` (the same steps for keys elsewhere), `settlement`,
+  `primitives` (adaptor points/signatures, transactions), `signer`, `keys`, `error`, and `wire`
 - `ffi/Cargo.toml`: Rust project configuration
 
 ### Node Layer
@@ -129,6 +131,26 @@ Node `Buffer` is a `Uint8Array`, so consumers pass byte arguments unchanged —
 and it is why **ddk-rn's public byte type is `Uint8Array`, not `ArrayBuffer`**.
 Changing anything in that file is a cross-package, consumer-breaking decision;
 regenerate both and check `lygos-app` before touching it.
+
+### Types at the boundary (`ffi/src/wire.rs`)
+
+Exported functions take and return the types in `wire.rs`, never raw `Vec<u8>`
+for something that has a type. `Psbt` and `Transaction` cross as base64 and hex
+strings, and `[bindings.typescript.customTypes]` in `ffi/uniffi.toml` turns them
+into bitcoinjs-lib objects on every binding. `bitcoinjs-lib` is a peer dependency
+of both packages; the mapping uses only methods that versions 6 and 7 share.
+
+**Decode in the function, not in the conversion.** A `custom_type!` whose
+`try_lift` can fail looks right and passes every native test, but uniffi's
+`wasm-unstable-single-threaded` build (which ubrn requires) reports a failed
+lift as a panic instead of the function's error type, so a malformed message
+would lose its `ContractError` on wasm only. The `encoded!` types hold the
+encoding and `decode()` it inside the function. The conformance specs pin this
+on both targets.
+
+Class identity needs one copy of bitcoinjs-lib. It has an optional peer on
+`typescript`, so two workspace packages on different TypeScript versions get two
+copies and `instanceof` fails: keep the `typescript` ranges aligned.
 
 ## Known Issues
 
@@ -422,7 +444,7 @@ that bite:
   `tests/compatibility/vectors/compat-vectors.json` AND the generated
   `examples/react-native/src/compatVectors.ts` + `compatReplay.ts` (a verbatim copy
   of `tests/compatibility/src/replay.ts`, which is dependency-free and parameterized by the
-  ddk module exactly so device and Node run identical code). If
+  ddk module and bitcoinjs-lib's `Transaction` exactly so device and Node run identical code). If
   `tests/compatibility/__test__/vectors.spec.ts` fails after a Rust change, regenerate and
   commit all three. Both files are in ddk-rn's `eslintIgnore` — generated, do
   not hand-edit or "fix" lint there.

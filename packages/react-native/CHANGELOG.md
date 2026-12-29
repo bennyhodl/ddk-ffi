@@ -2,17 +2,34 @@
 
 ## [Unreleased]
 
+### Rebuilt around ddk 2.0.0-rc.11
+
+A breaking release: the contract messages are unchanged, the functions around them are not.
+
+- PSBTs and transactions are bitcoinjs-lib `Psbt` and `Transaction` objects. `bitcoinjs-lib` (6.1.7+ or 7) is now a peer dependency.
+- Keys outside the process: `acceptRequest`/`completeAccept`, `signRequest`/`completeSign` and `finalizeRequest`/`completeFinalize` replace the `prepare*`/`complete*` calls. Nothing opaque is kept between the halves, and splice halves come back on the funding PSBT.
+- Numeric contracts can be accepted, signed and finalized.
+- `verifyContract` replaces `validateSign`. It checks every signature in the three messages, including the offerer's funding witnesses, so it refuses coins other than P2WPKH, P2SH-P2WPKH and Taproot key-path.
+- Results carry `contractId`, and transactions carry `fundTxid`, `fundVout` and `fundValue`.
+- `settleCet` and `settleRefund` replace `contractCetTransaction` and `contractRefundTransaction`.
+- `contractTransactions(offer, accept, sign?)` replaces `dlcTransactionsFromMessages` and `dlcTransactionsFromSignedMessages`. `fundingInput` takes an object.
+- The low-level API is five functions: `cetAdaptorPoints`, `signCetAdaptors`, `verifyCetAdaptors`, `decryptAdaptorSignature`, `buildDlcTransactions`. The `Transaction` record and its methods are gone.
+- `verifyCetAdaptors` fails when a signature is missing. `verifyCetAdaptorSigsFromOracleInfo`, which it replaces, returned `true` for a set with too few signatures.
+- One error type, `ContractError`; `DlcError` is gone. `String(error)` is the full message.
+- Offers that redirect a payout to a third party are refused.
+- React Native 0.88 is the minimum, now declared in `peerDependencies`. It is the first whose Hermes has the `TextDecoder` bitcoinjs-lib 7 needs. Built and tested against 0.89.1.
+
 ### One `Signers` argument per party
 
 `acceptOffer`, `signAccept` and `finalizeSign` take a `Signers` object — `new Signers(contractKeys).withWallet(wallet)` — built once per wallet. `contractKeys` is the `ContractSignerProvider` they already took; `wallet` is a `FundingWallet`, one async method, `signFundingPsbt(psbt)`, which signs the inputs it owns and leaves the rest, so the bdk-rn wallet that holds the coins signs them itself. The library builds the funding PSBT, hands it to the wallet at the step that needs it, and verifies what comes back, so the PSBT no longer travels through app code. Because the wallet is awaited, `signAccept` and `finalizeSign` now return Promises; `acceptOffer` stays synchronous. A party that contributes no funding inputs skips `withWallet`.
 
-Implement `FundingWallet` over any wallet that signs PSBTs, or use the built-in `DescriptorWallet`, which signs from a private `wpkh()` / `sh(wpkh())` descriptor and finds its inputs by script. It replaces `signFundingPsbtWithDescriptor` and the `DescriptorInput` list of serial ids and derivation indexes, both removed. `createFundingPsbt` remains for wallets that sign outside these calls, and the prepare/complete API is unchanged.
+Implement `FundingWallet` over any wallet that signs PSBTs, or use the built-in `DescriptorWallet`, which signs from a private `wpkh()` / `sh(wpkh())` descriptor and finds its inputs by script. It replaces `signFundingPsbtWithDescriptor` and the `DescriptorInput` list of serial ids and derivation indexes, both removed. 
 
 ### The stateless contract API
 
 The whole DLC lifecycle now runs on device: build an offer, accept it, fund it, sign it, and settle it — either the CET an oracle attestation selects or the refund once its locktime passes. Contracts can also be spliced, rolling one into another that spends its funding output.
 
-Nothing is persisted. Every transaction is rebuilt from the offer/accept/sign wire messages at the moment it is needed, so there is no contract store to keep in sync, and consumers own key lookup and signing through `ContractSignerProvider`. The built-in `ContractKeyProvider` keeps its derived secret keys in Rust. Either party can settle on its own. Built on the published `ddk` / `ddk-dlc` / `ddk-messages` 2.0.0-rc.8 crates.
+Nothing is persisted. Every transaction is rebuilt from the offer/accept/sign wire messages at the moment it is needed, so there is no contract store to keep in sync, and consumers own key lookup and signing through `ContractSignerProvider`. The built-in `ContractKeyProvider` keeps its derived secret keys in Rust. Either party can settle on its own. Built on the published `ddk` / `ddk-dlc` / `ddk-messages` 2.0.0-rc.11 crates.
 
 ### Installing no longer builds anything
 

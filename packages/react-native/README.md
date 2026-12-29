@@ -26,10 +26,16 @@ The Intel Mac simulator (`x86_64`) is not included.
 
 Prereleases publish to the `next` dist-tag: `npm install @bennyblader/ddk-rn@next`.
 
+### Requirements
+
+**React Native 0.88 or later.** That is the first release whose Hermes has
+`TextDecoder`, which bitcoinjs-lib 7 needs when it loads. With bitcoinjs-lib 6 the
+app has to provide a `Buffer` global instead.
+
 ## Quick Start
 
 ```typescript
-import { version, createFundTxLockingScript } from '@bennyblader/ddk-rn';
+import { version } from '@bennyblader/ddk-rn';
 
 console.log(`DDK Version: ${version()}`);
 ```
@@ -48,11 +54,11 @@ import {
   acceptOffer,
   signAccept,
   finalizeSign,
-  contractCetTransaction,
+  settleCet,
 } from '@bennyblader/ddk-rn';
 
 const keys = ContractKeyProvider.fromMnemonic(MNEMONIC, undefined, 'regtest');
-const temporaryContractId = new Uint8Array(32).fill(1).buffer;
+const temporaryContractId = new Uint8Array(32).fill(1);
 
 const offer = createOffer({
   chainHash: chainHashFromNetwork('regtest'),
@@ -70,11 +76,12 @@ const offer = createOffer({
   refundLocktime: 1_700_000_000,
   contractFlags: 0,
 });
-// …acceptOffer → sign the funding PSBT → signAccept → finalizeSign →
-//   contractCetTransaction / contractRefundTransaction
+// …acceptOffer → signAccept → finalizeSign → settleCet / settleRefund
 ```
 
-Bytes cross the JSI boundary as `Uint8Array`, as they do in `@bennyblader/ddk`.
+PSBTs and transactions are bitcoinjs-lib objects, amounts are `bigint` satoshis, and
+everything else in bytes is a `Uint8Array`, as in `@bennyblader/ddk`. `bitcoinjs-lib`
+is a peer dependency.
 
 `../../examples/react-native/src/App.tsx` runs the complete flow on device — offline, deterministic,
 and asserted by the Maestro E2E.
@@ -85,12 +92,12 @@ For complete API documentation, see the [main README](../../README.md#-the-contr
 
 ### Prerequisites
 
-- Node.js >= 20
+- Node.js 22.13 or later
 - Rust >= 1.70
 - pnpm
 - UniFFI React Native, installed by the root `pnpm install`.
-- iOS: Xcode 14+, CocoaPods
-- Android: Android Studio, NDK 27.1.12297006
+- iOS: Xcode 16.1+, CocoaPods
+- Android: Android Studio, NDK 28.2.13676358
 
 > Keep the Rust UniFFI version and both npm generator pins compatible.
 > Root commands use the workspace-local generator.
@@ -166,8 +173,8 @@ changes (JS, Rust, or the generated bindings).
 
 ### Building the Example App
 
-The example is pinned to React Native 0.80 / React 19.1 — the release these
-bindings are supported against, so the E2E exercises the toolchain consuming
+The example is pinned to React Native 0.89 / React 19.3 — the release these
+bindings are tested against, so the E2E exercises the toolchain consuming
 apps actually build with.
 
 #### iOS
